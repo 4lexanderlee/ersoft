@@ -5,7 +5,7 @@ import { FaTimes, FaBoxOpen, FaTags, FaLayerGroup, FaFileImport, FaWarehouse, Fa
 
 const ACTIONS = [
   { label: 'Agregar Producto o Servicio', icon: FaBoxOpen, key: 'add' },
-  { label: 'Crear Categorías', icon: FaTags, key: 'categorias' },
+  { label: 'Árbol de familias y categorías', icon: FaLayerGroup, key: 'categorias' },
   { label: 'Gestionar Almacenes', icon: FaWarehouse, key: 'almacenes' },
   { label: 'Crear Lotes', icon: FaLayerGroup, key: 'lotes' },
   { label: 'Kardex', icon: FaClipboardList, key: 'kardex' },
@@ -22,8 +22,11 @@ const ActionMenuPanel = ({ onClose, onSelect, activeTab }) => {
     : 'bg-white hover:bg-gray-50 border-gray-300 text-gray-900';
 
   const handleSelect = (key) => {
-    if (key === 'lotes') { onClose(); navigate('/lotes'); return; }
-    if (key === 'kardex') { onClose(); navigate('/kardex'); return; }
+    if (key === 'lotes') { onClose(); navigate('/inventario/lotes'); return; }
+    if (key === 'kardex') { onClose(); navigate('/inventario/kardex'); return; }
+    if (key === 'almacenes') { onClose(); navigate('/inventario/almacenes'); return; }
+    if (key === 'categorias') { onClose(); navigate('/inventario/categorias'); return; }
+    if (key === 'importar') { onClose(); navigate('/inventario/importar'); return; }
     onSelect(key);
   };
 

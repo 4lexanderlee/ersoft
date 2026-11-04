@@ -223,24 +223,8 @@ export const AuthProvider = ({ children }) => {
     setUser(null);
   };
 
-  // Development-only UI can switch roles without changing credentials or user data.
-  const simulateRole = (rol) => {
-    const normalizedRole = normalizeRole(rol);
-    if (!ROLE_LABELS[normalizedRole]) return;
-    setUser(prev => {
-      if (!prev) return prev;
-      const simulatedUser = toSessionUser({
-        ...prev,
-        rol: normalizedRole,
-        sucursal_id: normalizedRole === 'MASTER' ? null : (prev.sucursal_id ?? '1'),
-      });
-      persistUser(simulatedUser);
-      return simulatedUser;
-    });
-  };
-
   return (
-    <AuthContext.Provider value={{ user, login, logout, verifyPassword, verifyMasterPassword, updateCredentials, syncProfileName, getCredentials, simulateRole }}>
+    <AuthContext.Provider value={{ user, login, logout, verifyPassword, verifyMasterPassword, updateCredentials, syncProfileName, getCredentials }}>
       {children}
     </AuthContext.Provider>
   );

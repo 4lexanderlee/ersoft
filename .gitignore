@@ -32,3 +32,6 @@ dist-ssr
 # Configuración local de MCP si tiene credenciales hardcodeadas
 .mcp.json
 .vscode/mcp.json
+
+#agentes
+.agents/teamwork/

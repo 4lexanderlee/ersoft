@@ -41,6 +41,7 @@ import {
   validateDocNumber, validatePhone, validateEmail,
   validateName, sanitizeName, sanitizePhone, sanitizeDocNumber,
 } from '../utils/clientValidations';
+import { getVariantLabel, getProductAttributeDefs } from '../utils/variantUtils';
 
 
 /* ─────────────────────────────────────────────────────────────────
@@ -50,27 +51,12 @@ const DOC_TYPES = ['DNI', 'CE', 'RUC'];
 const SALE_TYPES = ['Ticket', 'Boleta', 'Factura', 'Cotizar'];
 
 /* ─────────────────────────────────────────────────────────────────
-   MODAL SELECTOR RÁPIDO DE VARIANTES (Talla / Color)
+   MODAL SELECTOR RÁPIDO DE VARIANTES DINÁMICAS (Cualquier Atributo)
 ───────────────────────────────────────────────────────────────── */
 const VariantSelectorModal = ({ product, cart, onAddVariant, onClose }) => {
   const ds = useDS();
   const variantes = Array.isArray(product?.variantes) ? product.variantes : [];
-  const tallas = product?.tallas?.length
-    ? product.tallas
-    : [...new Set(variantes.map((v) => v.talla).filter(Boolean))];
-  const colores = product?.colores?.length
-    ? product.colores
-    : [...new Set(variantes.map((v) => v.color).filter(Boolean))];
-
-  const firstAvailable = variantes.find((v) => Number(v.stock || 0) > 0) || variantes[0] || null;
-  const [selectedTalla, setSelectedTalla] = useState(firstAvailable?.talla || tallas[0] || '');
-  const [selectedColor, setSelectedColor] = useState(firstAvailable?.color || colores[0] || '');
-  const [qtyInput, setQtyInput] = useState('1');
-
-  if (!product) return null;
-
-  const isDec = allowsDecimals(product);
-  const unitLabel = getUnitLabel(product);
+  const attributeDefs = getProductAttributeDefs(product);
 
   const getCartQtyForVariant = (varId) => {
     const key = `${product.id}::${varId}`;
@@ -78,9 +64,42 @@ const VariantSelectorModal = ({ product, cart, onAddVariant, onClose }) => {
     return found ? Number(found.qty || 0) : 0;
   };
 
-  const selectedVariant = variantes.find(
-    (v) => String(v.talla) === String(selectedTalla) && String(v.color) === String(selectedColor)
-  ) || null;
+  const firstAvailable = variantes.find((v) => Number(v.stock || 0) - getCartQtyForVariant(v.id) > 0) || variantes[0] || null;
+
+  // Selected value per attribute dimension
+  const [selectedAttrs, setSelectedAttrs] = useState(() => {
+    const initial = {};
+    attributeDefs.forEach((attr) => {
+      const fromVar = firstAvailable?.atributos?.[attr.nombre] ||
+        (attr.nombre === 'Talla' ? firstAvailable?.talla : null) ||
+        (attr.nombre === 'Color' ? firstAvailable?.color : null);
+      initial[attr.nombre] = fromVar || attr.opciones[0] || '';
+    });
+    return initial;
+  });
+
+  const [selectedVariantId, setSelectedVariantId] = useState(firstAvailable?.id || null);
+  const [qtyInput, setQtyInput] = useState('1');
+
+  if (!product) return null;
+
+  const isDec = allowsDecimals(product);
+  const unitLabel = getUnitLabel(product);
+
+  // Find matching variant based on explicit ID selection or matching current selected attributes
+  const selectedVariant = variantes.find((v) => {
+    if (selectedVariantId && v.id === selectedVariantId) return true;
+    return attributeDefs.every((attr) => {
+      const selectedVal = selectedAttrs[attr.nombre];
+      if (!selectedVal) return true;
+      if (v.atributos && v.atributos[attr.nombre] !== undefined) {
+        return String(v.atributos[attr.nombre]) === String(selectedVal);
+      }
+      if (attr.nombre === 'Talla' && v.talla) return String(v.talla) === String(selectedVal);
+      if (attr.nombre === 'Color' && v.color) return String(v.color) === String(selectedVal);
+      return true;
+    });
+  }) || variantes[0] || null;
 
   const inCartQty = selectedVariant ? getCartQtyForVariant(selectedVariant.id) : 0;
   const physicalStock = selectedVariant ? Number(selectedVariant.stock || 0) : 0;
@@ -88,6 +107,20 @@ const VariantSelectorModal = ({ product, cart, onAddVariant, onClose }) => {
   const unitPrice = Number(selectedVariant?.precio ?? product.precio ?? 0);
   const parsedQty = normalizeQty(qtyInput, isDec);
   const validQty = parsedQty > 0 && parsedQty <= availableToAdd;
+
+  const handleSelectOption = (attrName, optVal) => {
+    setSelectedAttrs(prev => ({ ...prev, [attrName]: optVal }));
+    setSelectedVariantId(null);
+  };
+
+  const handleSelectVariantRow = (v) => {
+    setSelectedVariantId(v.id);
+    if (v.atributos) {
+      setSelectedAttrs(v.atributos);
+    } else {
+      setSelectedAttrs({ Talla: v.talla, Color: v.color });
+    }
+  };
 
   const handleConfirm = () => {
     if (!selectedVariant || !validQty) return;
@@ -116,75 +149,43 @@ const VariantSelectorModal = ({ product, cart, onAddVariant, onClose }) => {
           </button>
         </div>
 
-        {/* Selector de Talla */}
-        {tallas.length > 0 && (
-          <div className="space-y-1.5">
-            <label className={`text-xs font-bold uppercase tracking-wider ${ds.muted}`}>1. Selecciona Talla</label>
+        {/* Dynamic Selectors for each attribute dimension */}
+        {attributeDefs.map((attr, idx) => (
+          <div key={attr.id || attr.nombre} className="space-y-1.5">
+            <label className={`text-xs font-bold uppercase tracking-wider ${ds.muted}`}>
+              {idx + 1}. Selecciona {attr.nombre}
+            </label>
             <div className="flex flex-wrap gap-2">
-              {tallas.map((t) => {
-                const isSelected = String(selectedTalla) === String(t);
-                const totalTallaStock = variantes
-                  .filter((v) => String(v.talla) === String(t))
-                  .reduce((sum, v) => sum + Math.max(0, Number(v.stock || 0) - getCartQtyForVariant(v.id)), 0);
+              {attr.opciones.map((opt) => {
+                const isSelected = String(selectedAttrs[attr.nombre]) === String(opt);
                 return (
                   <button
-                    key={t}
+                    key={opt}
                     type="button"
-                    onClick={() => setSelectedTalla(t)}
+                    onClick={() => handleSelectOption(attr.nombre, opt)}
                     className={`px-3.5 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
                       isSelected
                         ? 'bg-yellow-500 text-black border-yellow-500 shadow-sm'
                         : `${ds.cardFlat} ${ds.text} hover:border-yellow-500/50`
-                    } ${totalTallaStock <= 0 ? 'opacity-50' : ''}`}
+                    }`}
                   >
-                    Talla {t} <span className="text-[10px] opacity-80">({totalTallaStock})</span>
+                    {opt}
                   </button>
                 );
               })}
             </div>
           </div>
-        )}
+        ))}
 
-        {/* Selector de Color */}
-        {colores.length > 0 && (
-          <div className="space-y-1.5">
-            <label className={`text-xs font-bold uppercase tracking-wider ${ds.muted}`}>2. Selecciona Color</label>
-            <div className="flex flex-wrap gap-2">
-              {colores.map((c) => {
-                const isSelected = String(selectedColor) === String(c);
-                const matchingVar = variantes.find(
-                  (v) => String(v.talla) === String(selectedTalla) && String(v.color) === String(c)
-                );
-                const rem = matchingVar ? Math.max(0, Number(matchingVar.stock || 0) - getCartQtyForVariant(matchingVar.id)) : 0;
-                return (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() => setSelectedColor(c)}
-                    className={`px-3.5 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
-                      isSelected
-                        ? 'bg-yellow-500 text-black border-yellow-500 shadow-sm'
-                        : `${ds.cardFlat} ${ds.text} hover:border-yellow-500/50`
-                    } ${rem <= 0 ? 'opacity-50' : ''}`}
-                  >
-                    {c} <span className="text-[10px] opacity-80">({rem} disp.)</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* Tabla rápida de stock disponible por variante */}
+        {/* Tabla de disponibilidad por variante */}
         <div className="space-y-1.5">
-          <span className={`text-xs font-bold uppercase tracking-wider ${ds.muted}`}>Disponibilidad por Variante (Talla / Color)</span>
-          <div className={`rounded-xl border overflow-hidden max-h-44 overflow-y-auto ${ds.divider}`}>
+          <span className={`text-xs font-bold uppercase tracking-wider ${ds.muted}`}>Disponibilidad de Combinaciones ({variantes.length})</span>
+          <div className={`rounded-xl border overflow-hidden max-h-48 overflow-y-auto ${ds.divider}`}>
             <table className="w-full text-xs">
               <thead className={`${ds.cardFlat} border-b ${ds.divider}`}>
                 <tr>
-                  <th className="py-2 px-3 text-left">Talla</th>
-                  <th className="py-2 px-3 text-left">Color</th>
-                  <th className="py-2 px-3 text-left">SKU</th>
+                  <th className="py-2 px-3 text-left">Variante / Atributos</th>
+                  <th className="py-2 px-3 text-left">SKU / Cód.</th>
                   <th className="py-2 px-3 text-right">Precio</th>
                   <th className="py-2 px-3 text-right">Stock Disp.</th>
                 </tr>
@@ -197,16 +198,16 @@ const VariantSelectorModal = ({ product, cart, onAddVariant, onClose }) => {
                   return (
                     <tr
                       key={v.id}
-                      onClick={() => {
-                        setSelectedTalla(v.talla);
-                        setSelectedColor(v.color);
-                      }}
+                      onClick={() => handleSelectVariantRow(v)}
                       className={`border-t cursor-pointer transition-colors ${ds.divider} ${
                         isActive ? 'bg-yellow-500/15 font-bold' : 'hover:bg-yellow-500/5'
                       }`}
                     >
-                      <td className="py-2 px-3">{v.talla}</td>
-                      <td className="py-2 px-3">{v.color}</td>
+                      <td className="py-2 px-3">
+                        <Badge color={isActive ? 'yellow' : 'default'} size="sm">
+                          {getVariantLabel(v)}
+                        </Badge>
+                      </td>
                       <td className={`py-2 px-3 font-mono text-[11px] ${ds.muted}`}>{v.sku || v.barcode || '—'}</td>
                       <td className="py-2 px-3 text-right">S/. {Number(v.precio ?? product.precio ?? 0).toFixed(2)}</td>
                       <td className="py-2 px-3 text-right">
@@ -227,7 +228,7 @@ const VariantSelectorModal = ({ product, cart, onAddVariant, onClose }) => {
           <div>
             <p className="text-xs font-bold">
               {selectedVariant
-                ? `Variante: Talla ${selectedVariant.talla} · Color ${selectedVariant.color}`
+                ? `Variante: ${getVariantLabel(selectedVariant)}`
                 : 'Combinación no disponible'}
             </p>
             <p className={`text-xs ${ds.muted}`}>
@@ -441,15 +442,17 @@ const StepProductos = ({ cart, setCart, onNext, theme, pageBg, sucursalId, onSuc
     );
     if (nextQty <= 0) return;
 
+    const varLabel = getVariantLabel(variant);
     const variantCartItem = {
       ...parentProduct,
       id: key,
       parentProductId: parentProduct.id,
       varianteId: variant.id,
-      varianteTalla: variant.talla,
-      varianteColor: variant.color,
+      varianteTalla: variant.talla || null,
+      varianteColor: variant.color || null,
+      varianteDesc: varLabel,
       varianteSku: variant.sku || variant.barcode || parentProduct.codigoBarras,
-      nombre: `${parentProduct.nombre} (Talla ${variant.talla} / ${variant.color})`,
+      nombre: `${parentProduct.nombre} (${varLabel})`,
       nombreBase: parentProduct.nombre,
       precio: Number(variant.precio ?? parentProduct.precio ?? 0),
       costo: Number(variant.costo ?? parentProduct.costo ?? 0),
@@ -1007,7 +1010,7 @@ const StepProductos = ({ cart, setCart, onNext, theme, pageBg, sucursalId, onSuc
                             {item.varianteId && (
                               <div className="mt-1">
                                 <Badge color="indigo" size="sm">
-                                  Talla {item.varianteTalla} · {item.varianteColor}
+                                  {item.varianteDesc || (item.varianteTalla ? `Talla ${item.varianteTalla} · ${item.varianteColor}` : 'Variante')}
                                 </Badge>
                               </div>
                             )}
@@ -1928,7 +1931,7 @@ const StepCliente = ({ cart, onBack, onNext, theme, pageBg, preloadedClient, suc
                   <p className={`text-xs font-bold uppercase truncate ${text}`}>{item.nombre}</p>
                   {item.varianteId && (
                     <p className="text-[10px] text-indigo-400 font-semibold">
-                      Talla {item.varianteTalla} · {item.varianteColor}
+                      {item.varianteDesc || (item.varianteTalla ? `Talla ${item.varianteTalla} · ${item.varianteColor}` : 'Variante')}
                     </p>
                   )}
                   <p className={`text-xs mt-0.5 ${theme === 'dark' ? 'text-gray-400' : 'text-gray-500'}`}>
@@ -2754,6 +2757,7 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
           varianteId: item.varianteId || null,
           varianteTalla: item.varianteTalla || null,
           varianteColor: item.varianteColor || null,
+          varianteDesc: item.varianteDesc || null,
           nombre: item.nombre,
           precio: parseFloat(item.precio || 0),
           qty,
@@ -2885,7 +2889,7 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
                 stockResultante: nextStock,
                 costoUnitario: Number(currentProd.costo || 0),
                 referenciaId: saleId,
-                glosa: `Venta POS ${saleId}${item.varianteId ? ` (Talla ${item.varianteTalla} / ${item.varianteColor})` : ''}`,
+                glosa: `Venta POS ${saleId}${item.varianteId ? ` (${item.varianteDesc || (item.varianteTalla ? `Talla ${item.varianteTalla} / ${item.varianteColor}` : 'Variante')})` : ''}`,
               });
             }
           } else {

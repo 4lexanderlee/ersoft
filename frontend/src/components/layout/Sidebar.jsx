@@ -10,7 +10,7 @@ const NAV_ITEMS = [
   { label: 'CAJA', path: '/caja', module: 'ventas_caja' },
   { label: 'VEN', path: '/ventas', module: 'ventas_caja' },
   { label: 'TBF', path: '/tbf', module: 'tbf' },
-  { label: 'INV', path: '/inventario', module: 'inventario' },
+  { label: 'INV', path: '/inventario/productos', module: 'inventario' },
   { label: 'PR%', path: '/promociones', module: 'ventas_caja' },
   { label: 'TES', path: '/tesoreria', module: 'rendiciones_cxc_cxp' },
   { label: 'P&L', path: '/finanzas/estado-resultados', module: 'estado_resultados' },
@@ -40,7 +40,8 @@ const Sidebar = () => {
         {/* Navigation items */}
         <nav className="flex flex-col gap-1 flex-1 w-full items-center">
           {filteredItems.flatMap((item) => {
-            const isActive = location.pathname === item.path;
+            const isActive = location.pathname === item.path ||
+              (item.path.startsWith('/inventario') && location.pathname.startsWith('/inventario'));
             const elements = [
               <Link
                 key={item.path}

@@ -17,13 +17,11 @@ import Lotes from './pages/Lotes';
 import Ventas from './pages/Ventas';
 import TBF from './pages/TBF';
 import Graficos from './pages/Graficos';
-import Placeholder from './pages/Placeholder';
 import Promociones from './pages/Promociones';
 import Caja from './pages/Caja';
 import Calendario from './pages/Calendario';
 import Kardex from './pages/Kardex';
-import TreasuryView from './components/treasury/TreasuryView';
-import ProfitLossReportPage from './pages/finanzas/ProfitLossReportPage';
+import Rendiciones from './pages/Rendiciones';
 
 // Empresa subpages
 import DatosUbi from './pages/empresa/DatosUbi';
@@ -89,19 +87,22 @@ function AppRoutes() {
         <Route path="graficos" element={<ModuleProtectedRoute moduleKey="graficos"><Graficos /></ModuleProtectedRoute>} />
         <Route path="ventas" element={<ModuleProtectedRoute moduleKey="ventas"><Ventas /></ModuleProtectedRoute>} />
         <Route path="tbf" element={<ModuleProtectedRoute moduleKey="tbf"><TBF /></ModuleProtectedRoute>} />
-        <Route path="inventario" element={<ModuleProtectedRoute moduleKey="inventario"><Inventario /></ModuleProtectedRoute>} />
-        <Route path="kardex" element={<ModuleProtectedRoute moduleKey="inventario"><Kardex /></ModuleProtectedRoute>} />
-        <Route path="lotes" element={<ModuleProtectedRoute moduleKey="lotes"><Lotes /></ModuleProtectedRoute>} />
+        <Route path="inventario" element={<Navigate to="/inventario/productos" replace />} />
+        <Route path="inventario/kardex" element={<ModuleProtectedRoute moduleKey="inventario"><Kardex /></ModuleProtectedRoute>} />
+        <Route path="inventario/lotes" element={<ModuleProtectedRoute moduleKey="lotes"><Lotes /></ModuleProtectedRoute>} />
+        <Route path="inventario/:seccion" element={<ModuleProtectedRoute moduleKey="inventario"><Inventario /></ModuleProtectedRoute>} />
+        <Route path="kardex" element={<Navigate to="/inventario/kardex" replace />} />
+        <Route path="lotes" element={<Navigate to="/inventario/lotes" replace />} />
         <Route path="promociones" element={<ModuleProtectedRoute moduleKey="promociones"><Promociones /></ModuleProtectedRoute>} />
         <Route path="caja" element={<ModuleProtectedRoute moduleKey="caja"><Caja /></ModuleProtectedRoute>} />
         
-        <Route path="tesoreria" element={<ModuleProtectedRoute moduleKey="rendiciones_cxc_cxp"><TreasuryView /></ModuleProtectedRoute>} />
+        <Route path="tesoreria" element={<ModuleProtectedRoute moduleKey="rendiciones_cxc_cxp"><Rendiciones /></ModuleProtectedRoute>} />
         <Route path="rendiciones" element={<Navigate to="/tesoreria" replace />} />
-        <Route path="finanzas/estado-resultados" element={<ModuleProtectedRoute moduleKey="estado_resultados"><ProfitLossReportPage /></ModuleProtectedRoute>} />
+        <Route path="finanzas/estado-resultados" element={<Navigate to="/graficos" replace />} />
         <Route path="crm" element={<ModuleProtectedRoute moduleKey="crm"><CRM /></ModuleProtectedRoute>} />
         <Route path="calendario" element={<ModuleProtectedRoute moduleKey="calendario"><Calendario /></ModuleProtectedRoute>} />
-        <Route path="usuarios" element={<Placeholder title="Usuarios" />} />
-        <Route path="herramientas" element={<Placeholder title="Herramientas" />} />
+        <Route path="usuarios" element={<Navigate to="/empresa/usuarios" replace />} />
+        <Route path="herramientas" element={<Navigate to="/empresa/datos-ubi" replace />} />
       </Route>
 
       {/* Catch-all */}

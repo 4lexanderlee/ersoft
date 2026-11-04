@@ -89,8 +89,6 @@ const Caja = () => {
   const { can } = usePermission();
   const {
     terminalInfo,
-    simularOtroDispositivo,
-    setSimularOtroDispositivo,
     desbloquearTerminalMaster,
     syncCajaSessions,
     ownsPOSLock,
@@ -339,27 +337,6 @@ const Caja = () => {
                 </p>
               </div>
             </div>
-
-            {/* Simulation Toggle */}
-            {import.meta.env.DEV && <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setUnlockNotice('');
-                  setSimularOtroDispositivo(!simularOtroDispositivo);
-                }}
-                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all border flex items-center gap-2 cursor-pointer ${
-                  simularOtroDispositivo
-                    ? 'bg-amber-500 text-black border-amber-400 shadow-md shadow-amber-500/20'
-                    : isDark
-                    ? 'bg-gray-800 text-gray-300 border-gray-700 hover:bg-gray-750'
-                    : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100'
-                }`}
-              >
-                <span className={`w-2 h-2 rounded-full ${simularOtroDispositivo ? 'bg-black animate-ping' : 'bg-gray-400'}`} />
-                Simular acceso desde otro dispositivo/IP
-              </button>
-            </div>}
           </div>
 
           {/* Info Grid */}
@@ -368,7 +345,7 @@ const Caja = () => {
               <span className={`text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5 ${subTx}`}>
                 <FaLaptop size={11} /> ID Terminal Activo
               </span>
-              <span className={`font-mono text-sm font-black ${simularOtroDispositivo ? 'text-amber-400' : text}`}>
+              <span className={`font-mono text-sm font-black ${text}`}>
                 {terminalInfo.terminal_id}
               </span>
               <span className="text-[10px] text-gray-400">{terminalInfo.navegador_so}</span>
@@ -378,11 +355,11 @@ const Caja = () => {
               <span className={`text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5 ${subTx}`}>
                 <FaNetworkWired size={11} /> IP Detectada
               </span>
-              <span className={`font-mono text-sm font-black ${simularOtroDispositivo ? 'text-amber-400' : 'text-emerald-400'}`}>
+              <span className="font-mono text-sm font-black text-emerald-400">
                 {terminalInfo.ip_detectada || 'No disponible'}
               </span>
               <span className="text-[10px] text-gray-400">
-                {simularOtroDispositivo ? 'IP Remota Simulada' : 'Dirección observada por el servidor'}
+                Dirección observada por el servidor
               </span>
             </div>
 

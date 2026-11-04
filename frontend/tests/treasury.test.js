@@ -1,10 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { accountStatus, totalBalance } from '../src/components/treasury/treasuryRules.ts';
-import type { AccountReceivable } from '../src/components/treasury/types.ts';
+import { accountStatus, totalBalance } from '../src/components/rendiciones/rendicionesUtils.js';
 import { RBAC_MATRIX } from '../src/data/rbacMatrix.js';
 
-const base: AccountReceivable = { id: 1, tipo: 'POR_COBRAR', cliente_proveedor_nombre: 'Cliente', comprobante_referencia: 'NV01-1', concepto: 'Venta', sucursal_id: '1', monto_total: 100, monto_pagado: 0, saldo_pendiente: 100, moneda: 'PEN', fecha_emision: '2026-01-01', fecha_vencimiento: '2026-12-31', estado: 'PENDIENTE', abonos: [] };
+const base = { id: 1, tipo: 'POR_COBRAR', cliente_proveedor_nombre: 'Cliente', comprobante_referencia: 'NV01-1', concepto: 'Venta', sucursal_id: '1', monto_total: 100, monto_pagado: 0, saldo_pendiente: 100, moneda: 'PEN', fecha_emision: '2026-01-01', fecha_vencimiento: '2026-12-31', estado: 'PENDIENTE', abonos: [] };
 test('estado de cuenta respeta saldo, pagos, vencimiento y anulación', () => {
   assert.equal(accountStatus(base, '2026-11-04'), 'PENDIENTE');
   assert.equal(accountStatus({ ...base, monto_pagado: 20, saldo_pendiente: 80 }, '2026-11-04'), 'PARCIAL');

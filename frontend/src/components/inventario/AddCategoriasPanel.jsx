@@ -151,7 +151,7 @@ const AddCategoriasPanel = ({ onClose }) => {
       <div className={`flex items-center justify-between px-5 py-4 border-b ${theme === 'dark' ? 'border-gray-700' : 'border-gray-200'}`}>
         <div className="flex items-center gap-2">
           <FaLayerGroup className="text-yellow-500" size={18} />
-          <h2 className={`font-bold text-base italic ${ds.text}`}>Gestión de Categorías</h2>
+          <h2 className={`font-bold text-base italic ${ds.text}`}>Árbol de Familias y Categorías</h2>
         </div>
         <button onClick={onClose} className="text-gray-400 hover:text-red-400 transition-colors">
           <FaTimes size={16} />

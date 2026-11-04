@@ -36,7 +36,6 @@ const save = (key, val) => {
 
 // ── Seguridad de Terminal y Detección de Dispositivo / IP (R7) ─────────────────
 const FINGERPRINT_STORAGE_KEY = 'ersoft_terminal_fingerprint';
-const SIMULATION_STORAGE_KEY = 'ersoft_terminal_simular_otro';
 
 export const getTerminalFingerprint = () => {
   try {
@@ -79,13 +78,6 @@ export const getTerminalFingerprint = () => {
     console.error('Error guardando terminal fingerprint:', e);
   }
   return fp;
-};
-
-const SIMULATED_REMOTE_DEVICE = {
-  terminal_id: 'TERM-REMOTE-99',
-  ip_detectada: '192.168.1.99',
-  navegador_so: 'Safari / macOS (Terminal Remoto Simulado)',
-  es_simulado: true
 };
 
 // ── Datos Iniciales Simulados: Balances Iniciales (RN-01) ──────────────────────
@@ -360,9 +352,6 @@ export const FinanzasProvider = ({ children }) => {
 
   // ── 0. Seguridad de Terminal y Detección de Dispositivo / IP (R7) ──
   const [realTerminal, setRealTerminal] = useState(() => getTerminalFingerprint());
-  const [simularOtroDispositivo, setSimularOtroDispositivoState] = useState(() =>
-    load(SIMULATION_STORAGE_KEY, false)
-  );
   const [cajaSesiones, setCajaSesiones] = useState(() => load('ersoft_caja_sesiones', []));
 
   useEffect(() => {
@@ -375,11 +364,6 @@ export const FinanzasProvider = ({ children }) => {
     };
   }, []);
 
-  const setSimularOtroDispositivo = (val) => {
-    setSimularOtroDispositivoState(val);
-    save(SIMULATION_STORAGE_KEY, val);
-  };
-
   useEffect(() => {
     const controller = new AbortController();
     fetch('/api/session/device', { signal: controller.signal, credentials: 'same-origin' })
@@ -388,7 +372,7 @@ export const FinanzasProvider = ({ children }) => {
       .catch(() => { /* La IP permanece desconocida si no hay servidor configurado. */ });
     return () => controller.abort();
   }, []);
-  const activeTerminal = import.meta.env.DEV && simularOtroDispositivo ? SIMULATED_REMOTE_DEVICE : realTerminal;
+  const activeTerminal = realTerminal;
 
   const currentBranchId = String(effectiveSucursalId ?? '1');
   const getActiveCajaByBranch = (branchId) => findCashSession(cajaSesiones, branchId);
@@ -963,8 +947,6 @@ export const FinanzasProvider = ({ children }) => {
         // Seguridad de Terminal y Caja (R7)
         terminalInfo: activeTerminal,
         realTerminalInfo: realTerminal,
-        simularOtroDispositivo,
-        setSimularOtroDispositivo,
         canOperatePOS,
         ownsPOSLock,
         syncCajaSessions,

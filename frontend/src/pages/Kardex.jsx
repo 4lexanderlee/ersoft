@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useDS } from '../hooks/useDS';
 import { usePermission } from '../hooks/usePermission';
+import { getVariantLabel } from '../utils/variantUtils';
 import PageHeader from '../components/ui/PageHeader';
 import Btn from '../components/ui/Btn';
 import Card from '../components/ui/Card';
@@ -960,7 +961,7 @@ const Kardex = () => {
                   >
                     {selectedProdForAjuste.variantes.map(v => (
                       <option key={v.id} value={v.id}>
-                        Talla: {v.talla} / Color: {v.color} (SKU: {v.sku} - Stock: {v.stock})
+                        {getVariantLabel(v)} (SKU: {v.sku || '—'} - Stock: {v.stock})
                       </option>
                     ))}
                   </select>

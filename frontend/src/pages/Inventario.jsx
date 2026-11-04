@@ -1,9 +1,10 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { useTheme } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
 import { useInventario } from '../context/InventarioContext';
 import { useDS } from '../hooks/useDS';
+import { getVariantLabel } from '../utils/variantUtils';
 import {
   FaPlus,
   FaEllipsisV,
@@ -132,10 +133,10 @@ const VariantsInspectionModal = ({ product, onClose, theme, ds }) => {
           <table className="w-full text-xs">
             <thead className={theme === 'dark' ? 'bg-gray-800 text-gray-300' : 'bg-gray-100 text-gray-700'}>
               <tr>
-                <th className="py-2 px-3 text-left">Talla</th>
-                <th className="py-2 px-3 text-left">Color</th>
+                <th className="py-2 px-3 text-left">Variante / Atributos</th>
                 <th className="py-2 px-3 text-left">SKU Hijo</th>
                 <th className="py-2 px-3 text-left">Cód. Barras</th>
+                <th className="py-2 px-3 text-right">Costo</th>
                 <th className="py-2 px-3 text-right">Precio Venta</th>
                 <th className="py-2 px-3 text-right">Stock</th>
               </tr>
@@ -143,12 +144,16 @@ const VariantsInspectionModal = ({ product, onClose, theme, ds }) => {
             <tbody>
               {variantes.map(v => (
                 <tr key={v.id} className={`border-t ${theme === 'dark' ? 'border-gray-800 hover:bg-gray-800/40' : 'border-gray-200 hover:bg-gray-50'}`}>
-                  <td className="py-2 px-3 font-bold">{v.talla}</td>
-                  <td className="py-2 px-3">{v.color}</td>
-                  <td className="py-2 px-3 font-mono text-[11px] text-gray-500">{v.sku}</td>
-                  <td className="py-2 px-3 font-mono text-[11px] text-gray-500">{v.barcode}</td>
-                  <td className="py-2 px-3 text-right font-semibold">S/. {parseFloat(v.precio || product.precio || 0).toFixed(2)}</td>
-                  <td className="py-2 px-3 text-right font-bold text-green-500">
+                  <td className="py-2 px-3 font-bold">
+                    <Badge color="yellow" size="sm">
+                      {getVariantLabel(v)}
+                    </Badge>
+                  </td>
+                  <td className="py-2 px-3 font-mono text-[11px] text-gray-500">{v.sku || '—'}</td>
+                  <td className="py-2 px-3 font-mono text-[11px] text-gray-500">{v.barcode || '—'}</td>
+                  <td className="py-2 px-3 text-right font-medium text-gray-400">S/. {parseFloat(v.costo || 0).toFixed(2)}</td>
+                  <td className="py-2 px-3 text-right font-semibold text-green-500">S/. {parseFloat(v.precio || product.precio || 0).toFixed(2)}</td>
+                  <td className="py-2 px-3 text-right font-bold text-yellow-500">
                     {v.stock} {product.unidadMedida || 'unid'}
                   </td>
                 </tr>
@@ -557,8 +562,10 @@ const FilterPanel = ({
   );
 };
 
-/* ─── Dedicated Hierarchical Tree View Component ─────────────────── */
-const TreeViewModule = ({
+/* ─── Dedicated Hierarchical Tree View Component (Deprecated - replaced by slide panel) ─── */
+const TreeViewModule = () => null;
+
+const _UnusedTreeViewModule = ({
   arbolCategorias,
   productos,
   onFilterByBranch,
@@ -979,6 +986,7 @@ const TreeViewModule = ({
 const Inventario = () => {
   const { theme } = useTheme();
   const navigate = useNavigate();
+  const { seccion } = useParams();
   const ds = useDS();
   const { verifyPassword, user } = useAuth();
   const {
@@ -1016,10 +1024,38 @@ const Inventario = () => {
   const myProductos = productos.filter(p => isMaster || allowedLoteIds.includes(p.loteId));
   const myServicios = servicios.filter(s => isMaster || String(s.sucursalId) === String(userSucursalId));
 
-  // Active navigation tab: 'productos' | 'arbol' | 'servicios'
-  const [activeTab, setActiveTab] = useState('productos');
-  const [panel, setPanel] = useState(null);
+  // Active navigation tab: 'productos' | 'servicios'
+  const [activeTab, setActiveTab] = useState(() => (seccion === 'servicios' ? 'servicios' : 'productos'));
+  const [panel, setPanel] = useState(() => {
+    if (seccion === 'almacenes') return 'almacenes';
+    if (seccion === 'categorias' || seccion === 'arbol-categorias') return 'cats';
+    if (seccion === 'importar') return 'importar';
+    if (seccion === 'nuevo-producto') return 'add';
+    if (seccion === 'nuevo-servicio') return 'addServicio';
+    return null;
+  });
   const [editItem, setEditItem] = useState(null);
+
+  // Sync state with URL parameter /inventario/:seccion
+  useEffect(() => {
+    if (!seccion || seccion === 'productos') {
+      setActiveTab('productos');
+      setPanel(null);
+    } else if (seccion === 'servicios') {
+      setActiveTab('servicios');
+      setPanel(null);
+    } else if (seccion === 'almacenes') {
+      setPanel('almacenes');
+    } else if (seccion === 'categorias' || seccion === 'arbol-categorias') {
+      setPanel('cats');
+    } else if (seccion === 'importar') {
+      setPanel('importar');
+    } else if (seccion === 'nuevo-producto') {
+      setPanel('add');
+    } else if (seccion === 'nuevo-servicio') {
+      setPanel('addServicio');
+    }
+  }, [seccion]);
 
   // Pagination state (strict 25 per page)
   const [currentPage, setCurrentPage] = useState(1);
@@ -1056,16 +1092,35 @@ const Inventario = () => {
 
   const handlePlusClick = () => { setPanel('menu'); setEditItem(null); };
 
+  const handleClosePanel = () => {
+    setPanel(null);
+    setEditItem(null);
+    navigate(`/inventario/${activeTab}`);
+  };
+
+  const handleTabClick = (tabKey) => {
+    setActiveTab(tabKey);
+    setSearchText('');
+    setPanel(null);
+    navigate(`/inventario/${tabKey}`);
+  };
+
   const handleMenuSelect = (key) => {
     if (key === 'add') {
       if (!loteActivo) { setNoLoteAlert(true); setPanel(null); return; }
-      setPanel(activeTab === 'servicios' ? 'addServicio' : 'add');
+      const target = activeTab === 'servicios' ? 'addServicio' : 'add';
+      const route = activeTab === 'servicios' ? '/inventario/nuevo-servicio' : '/inventario/nuevo-producto';
+      setPanel(target);
+      navigate(route);
     } else if (key === 'categorias') {
       setPanel('cats');
+      navigate('/inventario/categorias');
     } else if (key === 'importar') {
       setPanel('importar');
+      navigate('/inventario/importar');
     } else if (key === 'almacenes') {
       setPanel('almacenes');
+      navigate('/inventario/almacenes');
     }
   };
 
@@ -1154,12 +1209,12 @@ const Inventario = () => {
   const isPanelOpen = panel !== null;
 
   const panelContent = () => {
-    if (panel === 'menu') return <ActionMenuPanel onClose={() => setPanel(null)} onSelect={handleMenuSelect} activeTab={activeTab} />;
-    if (panel === 'add') return <AddProductPanel onClose={() => setPanel(null)} editItem={editItem} />;
-    if (panel === 'addServicio') return <AddServicioPanel onClose={() => setPanel(null)} editItem={editItem} />;
-    if (panel === 'cats') return <AddCategoriasPanel onClose={() => setPanel(null)} />;
-    if (panel === 'importar') return <ImportDatasetPanel onClose={() => setPanel(null)} />;
-    if (panel === 'almacenes') return <AlmacenesPanel onClose={() => setPanel(null)} />;
+    if (panel === 'menu') return <ActionMenuPanel onClose={handleClosePanel} onSelect={handleMenuSelect} activeTab={activeTab} />;
+    if (panel === 'add') return <AddProductPanel onClose={handleClosePanel} editItem={editItem} />;
+    if (panel === 'addServicio') return <AddServicioPanel onClose={handleClosePanel} editItem={editItem} />;
+    if (panel === 'cats') return <AddCategoriasPanel onClose={handleClosePanel} />;
+    if (panel === 'importar') return <ImportDatasetPanel onClose={handleClosePanel} />;
+    if (panel === 'almacenes') return <AlmacenesPanel onClose={handleClosePanel} />;
     return null;
   };
 
@@ -1167,6 +1222,7 @@ const Inventario = () => {
   const handleFilterByTreeBranch = (branchName) => {
     setSelectedCats([branchName]);
     setActiveTab('productos');
+    navigate('/inventario/productos');
   };
 
   return (
@@ -1181,10 +1237,10 @@ const Inventario = () => {
       <div className="flex flex-1 overflow-hidden">
         {/* Left / Center Content */}
         <div className={`flex-1 flex flex-col overflow-hidden transition-all ${isPanelOpen ? 'w-1/2' : 'w-full'}`}>
-          {/* Navigation Tab Bar (3 tabs) */}
+          {/* Navigation Tab Bar (2 tabs: Productos y Servicios) */}
           <div className={`flex items-center ${tabBarBg}`}>
             <button
-              onClick={() => { setActiveTab('productos'); setSearchText(''); }}
+              onClick={() => handleTabClick('productos')}
               className={`flex-1 py-3 text-xs sm:text-sm font-bold uppercase tracking-wider transition-colors relative ${
                 activeTab === 'productos' ? 'text-white underline underline-offset-4' : 'text-gray-400 hover:text-gray-200'
               }`}
@@ -1192,15 +1248,7 @@ const Inventario = () => {
               Catálogo de Ítems ({myProductos.length})
             </button>
             <button
-              onClick={() => { setActiveTab('arbol'); setSearchText(''); }}
-              className={`flex-1 py-3 text-xs sm:text-sm font-bold uppercase tracking-wider transition-colors relative flex items-center justify-center gap-1.5 ${
-                activeTab === 'arbol' ? 'text-yellow-400 underline underline-offset-4' : 'text-gray-400 hover:text-gray-200'
-              }`}
-            >
-              <FaLayerGroup size={13} /> Árbol de Familias y Categorías
-            </button>
-            <button
-              onClick={() => { setActiveTab('servicios'); setSearchText(''); }}
+              onClick={() => handleTabClick('servicios')}
               className={`flex-1 py-3 text-xs sm:text-sm font-bold uppercase tracking-wider transition-colors ${
                 activeTab === 'servicios' ? 'text-white underline underline-offset-4' : 'text-gray-400 hover:text-gray-200'
               }`}
@@ -1209,99 +1257,95 @@ const Inventario = () => {
             </button>
 
             {/* Quick Filter button */}
-            {activeTab !== 'arbol' && (
-              <div className="relative px-4">
-                <button
-                  onClick={() => setShowFilters(!showFilters)}
-                  className="p-2 text-white hover:text-yellow-400 transition-colors"
-                  title="Filtros y orden"
-                >
-                  <MdTune size={22} />
-                </button>
-                {showFilters && (
-                  <FilterPanel
-                    onClose={() => setShowFilters(false)}
-                    sortBy={sortBy} setSortBy={setSortBy}
-                    selectedCats={selectedCats} setSelectedCats={setSelectedCats}
-                    categorias={activeTab === 'productos' ? allProductCats : allServicioCats}
-                    theme={theme}
-                    activeTab={activeTab}
-                    lotes={lotes}
-                    selectedLote={selectedLote}
-                    setSelectedLote={setSelectedLote}
-                    almacenes={almacenes}
-                    selectedWarehouse={selectedWarehouse}
-                    setSelectedWarehouse={setSelectedWarehouse}
-                    user={user}
-                  />
-                )}
-              </div>
-            )}
+            <div className="relative px-4">
+              <button
+                onClick={() => setShowFilters(!showFilters)}
+                className="p-2 text-white hover:text-yellow-400 transition-colors"
+                title="Filtros y orden"
+              >
+                <MdTune size={22} />
+              </button>
+              {showFilters && (
+                <FilterPanel
+                  onClose={() => setShowFilters(false)}
+                  sortBy={sortBy} setSortBy={setSortBy}
+                  selectedCats={selectedCats} setSelectedCats={setSelectedCats}
+                  categorias={activeTab === 'productos' ? allProductCats : allServicioCats}
+                  theme={theme}
+                  activeTab={activeTab}
+                  lotes={lotes}
+                  selectedLote={selectedLote}
+                  setSelectedLote={setSelectedLote}
+                  almacenes={almacenes}
+                  selectedWarehouse={selectedWarehouse}
+                  setSelectedWarehouse={setSelectedWarehouse}
+                  user={user}
+                />
+              )}
+            </div>
           </div>
 
-          {/* Search bar & Bulk actions (for Products and Services tabs) */}
-          {activeTab !== 'arbol' && (
-            <div className={`flex items-center gap-2 px-5 py-3 border-b ${
-              ds.isDark ? 'bg-gray-800/60 border-gray-700' : 'bg-white/60 border-gray-200'
-            }`}>
-              <FaSearch size={13} className={ds.subtle} />
-              <input
-                value={searchText}
-                onChange={e => setSearchText(e.target.value)}
-                placeholder={activeTab === 'productos'
-                  ? 'Buscar por nombre, código de barras, SKU, familia o categoría...'
-                  : 'Buscar servicio por nombre...'}
-                className={`flex-1 bg-transparent outline-none text-sm ${
-                  ds.isDark ? 'text-white placeholder-gray-500' : 'text-gray-900 placeholder-gray-400'
+          {/* Search bar & Bulk actions */}
+          <div className={`flex items-center gap-2 px-5 py-3 border-b ${
+            ds.isDark ? 'bg-gray-800/60 border-gray-700' : 'bg-white/60 border-gray-200'
+          }`}>
+            <FaSearch size={13} className={ds.subtle} />
+            <input
+              value={searchText}
+              onChange={e => setSearchText(e.target.value)}
+              placeholder={activeTab === 'productos'
+                ? 'Buscar por nombre, código de barras, SKU, familia o categoría...'
+                : 'Buscar servicio por nombre...'}
+              className={`flex-1 bg-transparent outline-none text-sm ${
+                ds.isDark ? 'text-white placeholder-gray-500' : 'text-gray-900 placeholder-gray-400'
+              }`}
+            />
+            {searchText && (
+              <button
+                onClick={() => setSearchText('')}
+                className={`text-xs px-2 py-0.5 rounded-full transition-colors ${
+                  ds.isDark ? 'text-gray-400 hover:text-white' : 'text-gray-400 hover:text-gray-700'
                 }`}
-              />
-              {searchText && (
-                <button
-                  onClick={() => setSearchText('')}
-                  className={`text-xs px-2 py-0.5 rounded-full transition-colors ${
-                    ds.isDark ? 'text-gray-400 hover:text-white' : 'text-gray-400 hover:text-gray-700'
-                  }`}
-                >
-                  ✕
-                </button>
-              )}
+              >
+                ✕
+              </button>
+            )}
 
-              {/* Active branch filter badge */}
-              {selectedCats.length > 0 && (
-                <div className="flex items-center gap-1">
-                  <span className="text-xs px-2 py-0.5 bg-yellow-500 text-black font-bold rounded-full">
-                    Filtro: {selectedCats.join(', ')}
-                  </span>
-                  <button onClick={() => setSelectedCats([])} className="text-xs text-red-400 hover:underline">
-                    Quitar
-                  </button>
+            {/* Active branch filter badge */}
+            {selectedCats.length > 0 && (
+              <div className="flex items-center gap-1">
+                <span className="text-xs px-2 py-0.5 bg-yellow-500 text-black font-bold rounded-full">
+                  Filtro: {selectedCats.join(', ')}
+                </span>
+                <button onClick={() => setSelectedCats([])} className="text-xs text-red-400 hover:underline">
+                  Quitar
+                </button>
+              </div>
+            )}
+
+            {/* Bulk select buttons */}
+            <div className="ml-auto">
+              {!selectMode ? (
+                <Btn variant="secondary" size="sm" leftIcon={<FaCheckSquare size={12} />} onClick={enterSelectMode}>
+                  Seleccionar
+                </Btn>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <span className={`text-xs font-semibold ${ds.muted}`}>{selectedIds.length} seleccionado{selectedIds.length !== 1 ? 's' : ''}</span>
+                  <Btn variant="secondary" size="sm" onClick={selectAll}>Todo</Btn>
+                  <Btn variant="secondary" size="sm" onClick={deselectAll}>Ninguno</Btn>
+                  <Btn
+                    variant="danger" size="sm"
+                    leftIcon={<FaTrash size={11} />}
+                    onClick={openBulkDeleteModal}
+                    disabled={selectedIds.length === 0}>
+                    Eliminar
+                  </Btn>
+                  <Btn variant="secondary" size="sm" onClick={exitSelectMode}>Cancelar</Btn>
                 </div>
               )}
-
-              {/* Bulk select buttons */}
-              <div className="ml-auto">
-                {!selectMode ? (
-                  <Btn variant="secondary" size="sm" leftIcon={<FaCheckSquare size={12} />} onClick={enterSelectMode}>
-                    Seleccionar
-                  </Btn>
-                ) : (
-                  <div className="flex items-center gap-2">
-                    <span className={`text-xs font-semibold ${ds.muted}`}>{selectedIds.length} seleccionado{selectedIds.length !== 1 ? 's' : ''}</span>
-                    <Btn variant="secondary" size="sm" onClick={selectAll}>Todo</Btn>
-                    <Btn variant="secondary" size="sm" onClick={deselectAll}>Ninguno</Btn>
-                    <Btn
-                      variant="danger" size="sm"
-                      leftIcon={<FaTrash size={11} />}
-                      onClick={openBulkDeleteModal}
-                      disabled={selectedIds.length === 0}>
-                      Eliminar
-                    </Btn>
-                    <Btn variant="secondary" size="sm" onClick={exitSelectMode}>Cancelar</Btn>
-                  </div>
-                )}
-              </div>
             </div>
-          )}
+          </div>
 
           {/* VIEW: Catálogo de Ítems */}
           {activeTab === 'productos' && (
@@ -1318,7 +1362,7 @@ const Inventario = () => {
                         selectMode={selectMode}
                         isSelected={selectedIds.includes(p.id)}
                         toggleSelect={toggleSelect}
-                        onEdit={() => { setEditItem(p); setPanel('add'); }}
+                        onEdit={() => { setEditItem(p); setPanel('add'); navigate('/inventario/nuevo-producto'); }}
                         onDelete={() => setDeleteTarget({ type: 'producto', id: p.id, nombre: p.nombre })}
                         onInspectVariants={(prod) => setInspectingProduct(prod)}
                       />
@@ -1338,26 +1382,6 @@ const Inventario = () => {
             </div>
           )}
 
-          {/* VIEW: Árbol de Familias y Categorías */}
-          {activeTab === 'arbol' && (
-            <TreeViewModule
-              arbolCategorias={arbolCategorias}
-              productos={myProductos}
-              onFilterByBranch={handleFilterByTreeBranch}
-              addFamilia={addFamilia}
-              updateFamilia={updateFamilia}
-              deleteFamilia={deleteFamilia}
-              addCategoriaNode={addCategoriaNode}
-              updateCategoriaNode={updateCategoriaNode}
-              deleteCategoriaNode={deleteCategoriaNode}
-              addSubcategoriaNode={addSubcategoriaNode}
-              updateSubcategoriaNode={updateSubcategoriaNode}
-              deleteSubcategoriaNode={deleteSubcategoriaNode}
-              theme={theme}
-              ds={ds}
-            />
-          )}
-
           {/* VIEW: Servicios */}
           {activeTab === 'servicios' && (
             <div className="flex-1 flex flex-col overflow-hidden">
@@ -1373,7 +1397,7 @@ const Inventario = () => {
                         selectMode={selectMode}
                         isSelected={selectedIds.includes(s.id)}
                         toggleSelect={toggleSelect}
-                        onEdit={() => { setEditItem(s); setPanel('addServicio'); }}
+                        onEdit={() => { setEditItem(s); setPanel('addServicio'); navigate('/inventario/nuevo-servicio'); }}
                         onDelete={() => setDeleteTarget({ type: 'servicio', id: s.id, nombre: s.nombre })}
                       />
                     ))}

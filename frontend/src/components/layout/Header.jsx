@@ -13,7 +13,9 @@ const getProfileData = (currentUser) => {
         const p = JSON.parse(saved);
         return { sexo: p.sexo || 'Masculino', name: p.name || currentUser.name };
       }
-    } catch (_) {}
+    } catch {
+      // Ignorar error al parsear perfil
+    }
     return { sexo: 'Masculino', name: currentUser.name };
   } else {
     try {
@@ -25,7 +27,9 @@ const getProfileData = (currentUser) => {
           return { sexo: found.sexo || 'Masculino', name: found.name || currentUser.name };
         }
       }
-    } catch (_) {}
+    } catch {
+      // Ignorar error al parsear usuarios
+    }
     return { sexo: 'Masculino', name: currentUser.name };
   }
 };
@@ -33,7 +37,7 @@ const getProfileData = (currentUser) => {
 const Header = () => {
   const { theme } = useTheme();
   const ds = useDS();
-  const { user, simulateRole } = useAuth();
+  const { user } = useAuth();
   const [profileData, setProfileData] = useState(() => getProfileData(user));
 
   // Re-read name + gender whenever user changes or storage is updated
@@ -61,26 +65,9 @@ const Header = () => {
         {greeting}, {displayName}
       </h2>
 
-      {/* Role, development simulator and theme */}
+      {/* Role and theme */}
       <div className="flex items-center gap-4">
-        {import.meta.env.DEV ? (
-          <label className="flex items-center gap-2">
-            <span className={`text-xs ${roleClass}`}>Simular rol</span>
-            <select
-              aria-label="Simular rol RBAC"
-              value={user?.rol || 'MASTER'}
-              onChange={(event) => simulateRole(event.target.value)}
-              className={`rounded-lg border px-2 py-1 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-yellow-400 ${ds.inputCls}`}
-            >
-              <option value="MASTER">MASTER</option>
-              <option value="ADMINISTRADOR">ADMINISTRADOR</option>
-              <option value="CAJERO">CAJERO</option>
-              <option value="ALMACENERO">ALMACENERO</option>
-            </select>
-          </label>
-        ) : (
-          <span className={`font-medium ${roleClass}`}>{user?.rol || 'MASTER'}</span>
-        )}
+        <span className={`font-medium ${roleClass}`}>{user?.rol || 'MASTER'}</span>
         <ThemeToggle />
       </div>
     </header>

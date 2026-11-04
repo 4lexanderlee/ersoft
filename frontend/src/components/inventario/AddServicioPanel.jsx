@@ -35,13 +35,14 @@ const AddServicioPanel = ({ onClose, editItem = null, onSaved }) => {
         tipo: 'Servicio',
         precio: editItem.precio || '',
         imagen: editItem.imagen || null,
+        imagenUrl: (typeof editItem.imagen === 'string' && editItem.imagen.startsWith('http')) ? editItem.imagen : '',
         descripcion: editItem.descripcion || '',
         categorias: normCats(editItem),
         sucursalId: editItem.sucursalId || '1',
       }
     : {
         nombre: '', tipo: 'Servicio', precio: '', 
-        imagen: null, descripcion: '', categorias: [],
+        imagen: null, imagenUrl: '', descripcion: '', categorias: [],
         sucursalId: user.role === 'Master' ? '1' : (user.sucursalId || '1'),
       }
   );
@@ -59,11 +60,21 @@ const AddServicioPanel = ({ onClose, editItem = null, onSaved }) => {
   const text = theme === 'dark' ? 'text-white' : 'text-gray-900';
 
   const handleChange = e => setForm(prev => ({ ...prev, [e.target.name]: e.target.value }));
+  
+  const handleImageUrlChange = (e) => {
+    const url = e.target.value;
+    setForm(prev => ({
+      ...prev,
+      imagenUrl: url,
+      imagen: url.trim() ? url.trim() : (prev.imagen && !prev.imagen.startsWith('http') ? prev.imagen : null),
+    }));
+  };
+
   const handleImg = e => {
     const file = e.target.files[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onloadend = () => setForm(prev => ({ ...prev, imagen: reader.result }));
+    reader.onloadend = () => setForm(prev => ({ ...prev, imagen: reader.result, imagenUrl: '' }));
     reader.readAsDataURL(file);
   };
 
@@ -100,6 +111,7 @@ const AddServicioPanel = ({ onClose, editItem = null, onSaved }) => {
       ...form,
       precio: parseFloat(form.precio) || 0,
       sucursalId: form.sucursalId || '1',
+      imagen: form.imagen || form.imagenUrl?.trim() || null,
       categoria: undefined,
     };
     if (editItem) {
@@ -197,23 +209,65 @@ const AddServicioPanel = ({ onClose, editItem = null, onSaved }) => {
             )}
           </div>
 
-          {/* Imagen */}
-          <div>
-            <label className={`text-xs font-semibold uppercase ${labelCls}`}>Imagen (opcional)</label>
-            <div onClick={() => imgRef.current?.click()}
-              className={`mt-1 border-2 border-dashed rounded-xl flex flex-col items-center justify-center py-6 cursor-pointer transition-colors
-                ${theme === 'dark' ? 'border-gray-600 hover:border-gray-400' : 'border-gray-300 hover:border-gray-500'}`}>
-              {form.imagen
-                ? <img src={form.imagen} alt="preview" className="max-h-24 object-contain rounded-lg" />
-                : <>
-                    <MdFileUpload size={32} className={theme === 'dark' ? 'text-gray-500' : 'text-gray-400'} />
-                    <p className={`text-xs mt-1 ${theme === 'dark' ? 'text-gray-500' : 'text-gray-400'}`}>Imagen del servicio</p>
-                  </>}
+          {/* Imagen (URL o Explorador de Archivo) */}
+          <div className="space-y-2">
+            <label className={`text-xs font-semibold uppercase ${labelCls}`}>
+              Imagen del Servicio <span className="text-[10px] font-normal lowercase opacity-80">(opcional: por URL o archivo)</span>
+            </label>
+
+            {/* URL Input */}
+            <div className="flex items-center gap-2">
+              <span className={`text-[11px] px-2.5 py-1.5 border rounded-xl font-mono shrink-0 ${theme === 'dark' ? 'bg-gray-800 border-gray-700 text-gray-400' : 'bg-gray-100 border-gray-300 text-gray-500'}`}>
+                URL
+              </span>
+              <input
+                type="url"
+                name="imagenUrl"
+                value={form.imagenUrl || ''}
+                onChange={handleImageUrlChange}
+                placeholder="https://ejemplo.com/imagen.jpg (o usa el explorador abajo)"
+                className={`w-full px-3 py-1.5 border rounded-xl text-xs outline-none focus:ring-1 focus:ring-yellow-500 ${inputCls}`}
+              />
+            </div>
+
+            {/* Explorador de archivos */}
+            <div
+              onClick={() => imgRef.current?.click()}
+              className={`border-2 border-dashed rounded-xl flex flex-col items-center justify-center py-4 cursor-pointer transition-colors ${
+                theme === 'dark' ? 'border-gray-600 hover:border-gray-400' : 'border-gray-300 hover:border-gray-500'
+              }`}
+            >
+              {form.imagen ? (
+                <div className="flex flex-col items-center gap-1">
+                  <img
+                    src={form.imagen}
+                    alt="preview"
+                    className="max-h-24 object-contain rounded-lg shadow-sm"
+                    onError={(e) => { e.target.style.display = 'none'; }}
+                  />
+                  <span className={`text-[10px] ${theme === 'dark' ? 'text-gray-400' : 'text-gray-500'}`}>
+                    Click para cambiar archivo
+                  </span>
+                </div>
+              ) : (
+                <>
+                  <MdFileUpload size={28} className={theme === 'dark' ? 'text-gray-500' : 'text-gray-400'} />
+                  <p className={`text-xs mt-1 ${theme === 'dark' ? 'text-gray-400' : 'text-gray-600'}`}>
+                    Subir desde explorador de archivos (PNG, JPG)
+                  </p>
+                </>
+              )}
             </div>
             <input ref={imgRef} type="file" accept="image/*" onChange={handleImg} className="hidden" />
+
             {form.imagen && (
-              <button type="button" onClick={() => setForm(p => ({ ...p, imagen: null }))}
-                className="text-xs text-red-400 hover:text-red-300 mt-1">Eliminar imagen</button>
+              <button
+                type="button"
+                onClick={() => setForm(p => ({ ...p, imagen: null, imagenUrl: '' }))}
+                className="text-xs text-red-400 hover:text-red-300 mt-0.5 inline-block"
+              >
+                ✕ Quitar imagen
+              </button>
             )}
           </div>
 

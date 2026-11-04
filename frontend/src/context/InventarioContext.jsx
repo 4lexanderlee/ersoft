@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState } from 'react';
+import { getVariantLabel } from '../utils/variantUtils';
 
 const InventarioContext = createContext();
 export const useInventario = () => useContext(InventarioContext);
@@ -683,7 +684,7 @@ export const InventarioProvider = ({ children }) => {
     if (varianteId && prod.variantes?.length) {
       const v = prod.variantes.find(vr => vr.id === varianteId);
       if (v) {
-        varianteDesc = `Talla ${v.talla} / Color ${v.color}`;
+        varianteDesc = getVariantLabel(v);
         targetSku = v.sku || v.barcode || targetSku;
       }
     }
@@ -762,7 +763,7 @@ export const InventarioProvider = ({ children }) => {
             productoId: newProd.id,
             productoNombre: newProd.nombre,
             sku: vr.sku || vr.barcode || newProd.codigoBarras || `SKU-${newProd.id}`,
-            variante: `Talla ${vr.talla} / Color ${vr.color}`,
+            variante: getVariantLabel(vr),
             unidadMedida: newProd.unidadMedida || 'NIU',
             almacenId: vr.almacenId || p.almacenId || 101,
             almacenNombre: alm?.nombre || 'Almacén Central',

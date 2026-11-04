@@ -150,7 +150,7 @@ const Principal = () => {
     { label: 'Nueva Venta',             icon: <FaShoppingCart size={14} />, path: '/ventas', state: { preloadedClient: currentClient } },
     { label: 'Tickets / Boletas',       icon: <FaFileInvoiceDollar size={14} />, path: '/tbf' },
     { label: 'Tesorería y Finanzas',             icon: <FaFileInvoiceDollar size={14} />, path: '/tesoreria' },
-    { label: 'Herramientas',            icon: <FaTools size={14} />, path: '/herramientas' },
+    { label: 'Herramientas',            icon: <FaTools size={14} />, path: '/empresa/datos-ubi' },
   ];
 
   return (
@@ -177,7 +177,7 @@ const Principal = () => {
 
       {/* ── Module Cards ── */}
       <div className="flex gap-3 flex-wrap pb-2">
-        <ModuleCard icon={<FaUsers size={32} />}   label="USR" onClick={() => navigate('/usuarios')} />
+        <ModuleCard icon={<FaUsers size={32} />}   label="USR" onClick={() => navigate('/empresa/usuarios')} />
         <ModuleCard icon={<MdInventory size={36} />} label="INV" onClick={() => navigate('/inventario')} />
         <ModuleCard icon={<FaChartBar size={32} />} label="GRF" onClick={() => navigate('/graficos')} />
       </div>

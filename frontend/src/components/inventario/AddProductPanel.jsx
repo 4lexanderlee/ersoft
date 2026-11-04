@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef } from 'react';
 import { useTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../context/AuthContext';
 import { useInventario } from '../../context/InventarioContext';
@@ -7,17 +7,23 @@ import {
   FaTimes,
   FaPlus,
   FaMinus,
-  FaTags,
   FaTh,
   FaWeightHanging,
   FaBoxes,
   FaTrash,
   FaLayerGroup,
   FaBarcode,
+  FaMagic,
 } from 'react-icons/fa';
 import { MdFileUpload } from 'react-icons/md';
 import Btn from '../ui/Btn';
 import Badge from '../ui/Badge';
+import {
+  generateUniqueBarcode,
+  getVariantLabel,
+  generateCartesianCombinations,
+  getProductAttributeDefs,
+} from '../../utils/variantUtils';
 
 const SUNAT_UNIDADES = [
   { codigo: 'NIU', label: 'NIU — Unidad (Entero)', decimales: false, icon: '📦' },
@@ -25,13 +31,6 @@ const SUNAT_UNIDADES = [
   { codigo: 'MTR', label: 'MTR — Metro (Decimal)', decimales: true, icon: '📏' },
   { codigo: 'LTR', label: 'LTR — Litro (Decimal)', decimales: true, icon: '🧪' },
 ];
-
-const PRESET_TALLAS = ['XS', 'S', 'M', 'L', 'XL', 'XXL', '38', '39', '40', '41', '42'];
-const PRESET_COLORES = ['Negro', 'Blanco', 'Azul', 'Rojo', 'Verde', 'Gris', 'Beige', 'Marino'];
-
-const generateUniqueBarcode = () => {
-  return '775' + String(Date.now()).slice(-6) + String(Math.floor(100 + Math.random() * 900));
-};
 
 const AddProductPanel = ({ onClose, editItem = null }) => {
   const { theme } = useTheme();
@@ -78,6 +77,7 @@ const AddProductPanel = ({ onClose, editItem = null }) => {
         permite_decimales: Boolean(editItem.permite_decimales || ['KGM', 'MTR', 'LTR'].includes(initialUM)),
         codigoBarras: editItem.codigoBarras || '',
         imagen: editItem.imagen || null,
+        imagenUrl: (typeof editItem.imagen === 'string' && editItem.imagen.startsWith('http')) ? editItem.imagen : '',
         stock: String(editItem.stock ?? 1),
         descripcion: editItem.descripcion || '',
         loteId: editItem.loteId || activeLotes[0]?.id || 101,
@@ -96,6 +96,7 @@ const AddProductPanel = ({ onClose, editItem = null }) => {
         permite_decimales: false,
         codigoBarras: '',
         imagen: null,
+        imagenUrl: '',
         stock: '1',
         descripcion: '',
         loteId: activeLotes[0]?.id || 101,
@@ -106,11 +107,9 @@ const AddProductPanel = ({ onClose, editItem = null }) => {
       }
   );
 
-  // Variant Matrix state
-  const [selectedTallas, setSelectedTallas] = useState(editItem?.tallas || ['S', 'M', 'L']);
-  const [selectedColores, setSelectedColores] = useState(editItem?.colores || ['Negro', 'Blanco']);
-  const [customTallaInput, setCustomTallaInput] = useState('');
-  const [customColorInput, setCustomColorInput] = useState('');
+  // Dynamic Attribute Definitions state (e.g. Medida, Rosca, Material, Voltaje, Talla, Color)
+  const [atributosDef, setAtributosDef] = useState(() => getProductAttributeDefs(editItem));
+  const [newOptionInputs, setNewOptionInputs] = useState({});
   const [variantes, setVariantes] = useState(editItem?.variantes || []);
 
   const [errors, setErrors] = useState({});
@@ -126,7 +125,6 @@ const AddProductPanel = ({ onClose, editItem = null }) => {
   const currentCategoriaObj = availableCategorias.find(c => c.nombre === form.categoria) || availableCategorias[0] || null;
   const availableSubcategorias = currentCategoriaObj ? currentCategoriaObj.subcategorias || [] : [];
 
-  // When familia changes, adjust category and subcategory
   const handleFamiliaChange = (famNombre) => {
     const fam = arbolCategorias.find(f => f.nombre === famNombre);
     const firstCat = fam?.categorias?.[0]?.nombre || '';
@@ -156,6 +154,15 @@ const AddProductPanel = ({ onClose, editItem = null }) => {
     setForm(prev => ({ ...prev, [name]: value }));
   };
 
+  const handleImageUrlChange = (e) => {
+    const url = e.target.value;
+    setForm(prev => ({
+      ...prev,
+      imagenUrl: url,
+      imagen: url.trim() ? url.trim() : (prev.imagen && !prev.imagen.startsWith('http') ? prev.imagen : null),
+    }));
+  };
+
   const handleUMChange = (e) => {
     const um = e.target.value;
     const targetConfig = SUNAT_UNIDADES.find(u => u.codigo === um);
@@ -172,7 +179,7 @@ const AddProductPanel = ({ onClose, editItem = null }) => {
     const file = e.target.files[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onloadend = () => setForm(prev => ({ ...prev, imagen: reader.result }));
+    reader.onloadend = () => setForm(prev => ({ ...prev, imagen: reader.result, imagenUrl: '' }));
     reader.readAsDataURL(file);
   };
 
@@ -189,38 +196,112 @@ const AddProductPanel = ({ onClose, editItem = null }) => {
     setForm(prev => ({ ...prev, stock: isDecimal ? next.toFixed(3) : String(next) }));
   };
 
-  // Variant Matrix generation
+  // Dynamic Attribute definition managers
+  const handleAddAttribute = () => {
+    const count = atributosDef.length + 1;
+    setAtributosDef(prev => [
+      ...prev,
+      {
+        id: `attr-${Date.now()}`,
+        nombre: `Atributo ${count}`,
+        opciones: [],
+      },
+    ]);
+  };
+
+  const handleUpdateAttrName = (attrId, newName) => {
+    setAtributosDef(prev =>
+      prev.map(a => (a.id === attrId ? { ...a, nombre: newName } : a))
+    );
+  };
+
+  const handleDeleteAttribute = (attrId) => {
+    setAtributosDef(prev => prev.filter(a => a.id !== attrId));
+  };
+
+  const handleAddOption = (attrId) => {
+    const val = (newOptionInputs[attrId] || '').trim();
+    if (!val) return;
+    setAtributosDef(prev =>
+      prev.map(a => {
+        if (a.id !== attrId) return a;
+        if (a.opciones.includes(val)) return a;
+        return { ...a, opciones: [...a.opciones, val] };
+      })
+    );
+    setNewOptionInputs(prev => ({ ...prev, [attrId]: '' }));
+  };
+
+  const handleRemoveOption = (attrId, optionVal) => {
+    setAtributosDef(prev =>
+      prev.map(a => {
+        if (a.id !== attrId) return a;
+        return { ...a, opciones: a.opciones.filter(o => o !== optionVal) };
+      })
+    );
+  };
+
+  // Helper to compare attribute combinations
+  const matchesComb = (variant, comb) => {
+    if (variant.atributos && typeof variant.atributos === 'object') {
+      const keysA = Object.keys(comb);
+      const keysB = Object.keys(variant.atributos);
+      if (keysA.length !== keysB.length) return false;
+      return keysA.every(k => String(comb[k]) === String(variant.atributos[k]));
+    }
+    // Fallback comparison for legacy talla / color
+    if (comb.Talla && String(comb.Talla) !== String(variant.talla)) return false;
+    if (comb.Color && String(comb.Color) !== String(variant.color)) return false;
+    return true;
+  };
+
+  // Variant Matrix Generation
   const generateMatrix = () => {
-    if (selectedTallas.length === 0 || selectedColores.length === 0) {
-      alert('Debes seleccionar al menos una talla y un color para generar la matriz.');
+    const validAttrs = atributosDef.filter(a => a.nombre?.trim() && a.opciones.length > 0);
+    if (validAttrs.length === 0) {
+      alert('Debes agregar al menos un atributo con opciones para generar la matriz.');
       return;
     }
 
-    const defaultPrice = parseFloat(form.precio) || 0;
-    const defaultCost = parseFloat(form.costo) || 0;
-    const prefix = (form.nombre.trim() ? form.nombre.trim().slice(0, 4).toUpperCase() : 'PROD').replace(/\s+/g, '');
+    const combinations = generateCartesianCombinations(validAttrs);
+    if (combinations.length === 0) {
+      alert('No se pudieron generar combinaciones. Revisa las opciones de tus atributos.');
+      return;
+    }
 
+    const prefix = (form.nombre.trim() ? form.nombre.trim().slice(0, 4).toUpperCase() : 'PROD').replace(/\s+/g, '');
     const newMatrix = [];
-    selectedTallas.forEach(talla => {
-      selectedColores.forEach(color => {
-        // check if already exists
-        const existing = variantes.find(v => v.talla === talla && v.color === color);
-        if (existing) {
-          newMatrix.push(existing);
-        } else {
-          newMatrix.push({
-            id: `var-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-            sku: `${prefix}-${talla.toUpperCase()}-${color.slice(0, 3).toUpperCase()}`,
-            barcode: generateUniqueBarcode(),
-            talla,
-            color,
-            stock: 10,
-            precio: defaultPrice,
-            costo: defaultCost,
-            loteId: Number(form.loteId) || 101,
-          });
-        }
-      });
+
+    combinations.forEach((comb, idx) => {
+      const existing = variantes.find(v => matchesComb(v, comb));
+      if (existing) {
+        newMatrix.push({
+          ...existing,
+          atributos: comb,
+        });
+      } else {
+        const optionValues = Object.values(comb);
+        const codeSuffix = optionValues
+          .map(val => String(val).slice(0, 3).toUpperCase().replace(/[^A-Z0-9]/g, ''))
+          .join('-');
+
+        const tallaVal = comb.Talla || comb['Talla / Medida'] || (atributosDef[0] ? comb[atributosDef[0].nombre] : optionValues[0]) || '';
+        const colorVal = comb.Color || comb['Color / Acabado'] || (atributosDef[1] ? comb[atributosDef[1].nombre] : optionValues[1]) || '';
+
+        newMatrix.push({
+          id: `var-${Date.now()}-${idx}-${Math.floor(Math.random() * 1000)}`,
+          sku: `${prefix}-${codeSuffix || (idx + 1)}`,
+          barcode: generateUniqueBarcode(),
+          atributos: comb,
+          nombre_variante: optionValues.join(' / '),
+          talla: tallaVal,
+          color: colorVal,
+          stock: 10,
+          precio: parseFloat(form.precio) || 10,
+          costo: parseFloat(form.costo) || 5,
+          loteId: Number(form.loteId) || 101,
+        });
+      }
     });
 
     setVariantes(newMatrix);
@@ -243,30 +324,34 @@ const AddProductPanel = ({ onClose, editItem = null }) => {
   const validate = () => {
     const errs = {};
     if (!form.nombre.trim()) errs.nombre = 'El nombre es obligatorio';
-    if (!form.precio || isNaN(parseFloat(form.precio)) || parseFloat(form.precio) < 0) {
-      errs.precio = 'Precio inválido';
-    }
-    if (!form.costo || isNaN(parseFloat(form.costo)) || parseFloat(form.costo) < 0) {
-      errs.costo = 'Costo inválido';
-    }
-
-    // Barcode validation
-    if (form.codigoBarras && form.codigoBarras.trim() !== '') {
-      if (!/^\d{6,}$/.test(form.codigoBarras.trim())) {
-        errs.codigoBarras = 'Mínimo 6 dígitos numéricos';
-      } else if (isBarcodeInUse(form.codigoBarras.trim(), editItem?.id)) {
-        errs.codigoBarras = 'Este código de barras ya está en uso';
-      }
-    }
 
     if (form.tipoProducto === 'ESTANDAR') {
+      if (!form.precio || isNaN(parseFloat(form.precio)) || parseFloat(form.precio) < 0) {
+        errs.precio = 'Precio de venta inválido';
+      }
+      if (!form.costo || isNaN(parseFloat(form.costo)) || parseFloat(form.costo) < 0) {
+        errs.costo = 'Costo de compra inválido';
+      }
+      if (form.codigoBarras && form.codigoBarras.trim() !== '') {
+        if (!/^\d{6,}$/.test(form.codigoBarras.trim())) {
+          errs.codigoBarras = 'Mínimo 6 dígitos numéricos';
+        } else if (isBarcodeInUse(form.codigoBarras.trim(), editItem?.id)) {
+          errs.codigoBarras = 'Este código de barras ya está en uso';
+        }
+      }
       const numStock = parseFloat(form.stock);
       if (isNaN(numStock) || numStock <= 0) {
         errs.stock = isDecimal ? 'Stock debe ser mayor a 0 (decimal permitido)' : 'Stock debe ser al menos 1 unidad';
       }
     } else {
+      // VARIANTES: Validate matrix
       if (variantes.length === 0) {
-        errs.variantes = 'Debes generar o agregar al menos una variante en la matriz';
+        errs.variantes = 'Debes generar o añadir al menos una combinación de variante en la matriz';
+      } else {
+        const invalidPrices = variantes.some(v => isNaN(parseFloat(v.precio)) || parseFloat(v.precio) < 0);
+        if (invalidPrices) errs.variantes = 'Todas las variantes deben tener un precio de venta válido (>= 0)';
+        const invalidSkus = variantes.some(v => !String(v.sku || '').trim());
+        if (invalidSkus) errs.variantes = 'Cada variante debe tener su propio SKU';
       }
     }
 
@@ -291,21 +376,39 @@ const AddProductPanel = ({ onClose, editItem = null }) => {
     }
 
     const isDec = form.permite_decimales;
-    const finalStock = form.tipoProducto === 'VARIANTES'
+    const isVar = form.tipoProducto === 'VARIANTES';
+
+    // When variants, derive parent price and cost from matrix
+    const finalPrice = isVar
+      ? (variantes.length > 0 ? Math.min(...variantes.map(v => parseFloat(v.precio) || 0)) : 0)
+      : (parseFloat(form.precio) || 0);
+
+    const finalCosto = isVar
+      ? (variantes.length > 0 ? (parseFloat(variantes[0]?.costo) || 0) : 0)
+      : (parseFloat(form.costo) || 0);
+
+    const finalStock = isVar
       ? totalVariantStock
       : (isDec ? parseFloat(form.stock) || 0 : parseInt(form.stock, 10) || 0);
 
+    const finalBarcode = isVar
+      ? (variantes[0]?.barcode || generateUniqueBarcode())
+      : (form.codigoBarras ? form.codigoBarras.trim() : null);
+
     const payload = {
       ...form,
-      precio: parseFloat(form.precio) || 0,
-      costo: parseFloat(form.costo) || 0,
+      precio: finalPrice,
+      costo: finalCosto,
       stock: finalStock,
       permite_decimales: isDec,
       loteId: Number(form.loteId) || 101,
-      codigoBarras: form.codigoBarras ? form.codigoBarras.trim() : null,
-      tallas: form.tipoProducto === 'VARIANTES' ? selectedTallas : [],
-      colores: form.tipoProducto === 'VARIANTES' ? selectedColores : [],
-      variantes: form.tipoProducto === 'VARIANTES' ? variantes : [],
+      codigoBarras: finalBarcode,
+      imagen: form.imagen || form.imagenUrl?.trim() || null,
+      imagenUrl: form.imagenUrl || null,
+      atributosDef: isVar ? atributosDef : [],
+      variantes: isVar ? variantes : [],
+      tallas: isVar ? (atributosDef.find(a => /talla/i.test(a.nombre))?.opciones || []) : [],
+      colores: isVar ? (atributosDef.find(a => /color/i.test(a.nombre))?.opciones || []) : [],
     };
 
     if (editItem) {
@@ -362,7 +465,7 @@ const AddProductPanel = ({ onClose, editItem = null }) => {
                     : 'text-gray-500 hover:text-gray-900 dark:hover:text-white'
                 }`}
               >
-                <FaTh size={12} /> Con Variantes (Talla/Color)
+                <FaTh size={12} /> Con Variantes Dinámicas
               </button>
             </div>
           </div>
@@ -431,7 +534,7 @@ const AddProductPanel = ({ onClose, editItem = null }) => {
                 name="nombre"
                 value={form.nombre}
                 onChange={handleChange}
-                placeholder="ej. Polo Piqué Algodón / Tela Jersey..."
+                placeholder="ej. Válvula Check / Broca de Acero / Polo Piqué..."
                 className={`w-full mt-1 px-3 py-2 border rounded-xl text-sm outline-none focus:ring-2 focus:ring-yellow-500 ${ds.inputCls} ${errors.nombre ? 'border-red-500' : ''}`}
               />
               {errors.nombre && <p className="text-red-400 text-xs mt-1">{errors.nombre}</p>}
@@ -454,43 +557,137 @@ const AddProductPanel = ({ onClose, editItem = null }) => {
             </div>
           </div>
 
-          {/* Precio, Costo, Unidad SUNAT */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className={`text-xs font-semibold uppercase ${ds.muted}`}>
-                Precio Venta (S/.) <span className="text-red-500">*</span>
-              </label>
-              <input
-                name="precio"
-                type="number"
-                step="0.01"
-                value={form.precio}
-                onChange={handleChange}
-                placeholder="0.00"
-                className={`w-full mt-1 px-3 py-2 border rounded-xl text-sm outline-none focus:ring-2 focus:ring-yellow-500 ${ds.inputCls} ${errors.precio ? 'border-red-500' : ''}`}
-              />
-              {errors.precio && <p className="text-red-400 text-xs mt-1">{errors.precio}</p>}
-            </div>
+          {/* CONDITIONAL: Base fields for ESTANDAR ONLY */}
+          {form.tipoProducto === 'ESTANDAR' && (
+            <>
+              {/* Precio, Costo, Unidad SUNAT */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className={`text-xs font-semibold uppercase ${ds.muted}`}>
+                    Precio Venta (S/.) <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    name="precio"
+                    type="number"
+                    step="0.01"
+                    value={form.precio}
+                    onChange={handleChange}
+                    placeholder="0.00"
+                    className={`w-full mt-1 px-3 py-2 border rounded-xl text-sm outline-none focus:ring-2 focus:ring-yellow-500 ${ds.inputCls} ${errors.precio ? 'border-red-500' : ''}`}
+                  />
+                  {errors.precio && <p className="text-red-400 text-xs mt-1">{errors.precio}</p>}
+                </div>
 
-            <div>
-              <label className={`text-xs font-semibold uppercase ${ds.muted}`}>
-                Costo Compra (S/.) <span className="text-red-500">*</span>
-              </label>
-              <input
-                name="costo"
-                type="number"
-                step="0.01"
-                value={form.costo}
-                onChange={handleChange}
-                placeholder="0.00"
-                className={`w-full mt-1 px-3 py-2 border rounded-xl text-sm outline-none focus:ring-2 focus:ring-yellow-500 ${ds.inputCls} ${errors.costo ? 'border-red-500' : ''}`}
-              />
-              {errors.costo && <p className="text-red-400 text-xs mt-1">{errors.costo}</p>}
-            </div>
+                <div>
+                  <label className={`text-xs font-semibold uppercase ${ds.muted}`}>
+                    Costo Compra (S/.) <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    name="costo"
+                    type="number"
+                    step="0.01"
+                    value={form.costo}
+                    onChange={handleChange}
+                    placeholder="0.00"
+                    className={`w-full mt-1 px-3 py-2 border rounded-xl text-sm outline-none focus:ring-2 focus:ring-yellow-500 ${ds.inputCls} ${errors.costo ? 'border-red-500' : ''}`}
+                  />
+                  {errors.costo && <p className="text-red-400 text-xs mt-1">{errors.costo}</p>}
+                </div>
 
+                <div>
+                  <label className={`text-xs font-semibold uppercase ${ds.muted}`}>
+                    Unidad Medida SUNAT
+                  </label>
+                  <select
+                    name="unidadMedida"
+                    value={form.unidadMedida}
+                    onChange={handleUMChange}
+                    className={`w-full mt-1 px-3 py-2 border rounded-xl text-sm outline-none focus:ring-2 focus:ring-yellow-500 ${ds.inputCls}`}
+                  >
+                    {SUNAT_UNIDADES.map(u => (
+                      <option key={u.codigo} value={u.codigo}>{u.label}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Código de barras del Producto Padre */}
+              <div>
+                <div className="flex justify-between items-center">
+                  <label className={`text-xs font-semibold uppercase ${ds.muted}`}>
+                    Código de Barras Padre <span className="text-[10px] font-normal">(Opcional)</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setForm(p => ({ ...p, codigoBarras: generateUniqueBarcode() }))}
+                    className="text-xs text-yellow-500 hover:underline flex items-center gap-1"
+                  >
+                    <FaBarcode size={10} /> Autogenerar
+                  </button>
+                </div>
+                <input
+                  name="codigoBarras"
+                  value={form.codigoBarras}
+                  onChange={e => setForm(p => ({ ...p, codigoBarras: e.target.value.replace(/\D/g, '') }))}
+                  placeholder="Identificador único numérico (mín. 6 dígitos)"
+                  maxLength={20}
+                  className={`w-full mt-1 px-3 py-2 border rounded-xl text-sm outline-none focus:ring-2 focus:ring-yellow-500 ${ds.inputCls} ${errors.codigoBarras ? 'border-red-500' : ''}`}
+                />
+                {errors.codigoBarras && <p className="text-red-400 text-xs mt-1">{errors.codigoBarras}</p>}
+              </div>
+
+              {/* SECTION: Standard Product Stock */}
+              <div className={`p-4 rounded-2xl border ${theme === 'dark' ? 'bg-gray-800/40 border-gray-700' : 'bg-gray-50 border-gray-200'}`}>
+                <div className="flex justify-between items-center mb-2">
+                  <label className={`text-xs font-bold uppercase tracking-wider ${ds.text}`}>
+                    {isDecimal ? `Stock Físico Fraccionado (${form.unidadMedida})` : 'Stock Físico (Unidades)'}
+                  </label>
+                  {isDecimal && (
+                    <span className="text-xs font-semibold text-blue-500 bg-blue-500/10 px-2 py-0.5 rounded-full">
+                      permite_decimales: true (Paso 0.001)
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => changeStock(-1)}
+                    className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-colors ${
+                      theme === 'dark' ? 'border-gray-600 hover:bg-gray-700 text-gray-200' : 'border-gray-300 hover:bg-gray-100 text-gray-700'
+                    }`}
+                  >
+                    <FaMinus size={11} />
+                  </button>
+                  <input
+                    type="number"
+                    value={form.stock}
+                    onChange={handleStockChange}
+                    min={isDecimal ? '0.001' : '1'}
+                    step={isDecimal ? '0.001' : '1'}
+                    placeholder={isDecimal ? '25.500' : '10'}
+                    className={`flex-1 px-3 py-2 border rounded-xl text-sm text-center font-bold outline-none focus:ring-2 focus:ring-yellow-500 ${ds.inputCls}`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => changeStock(1)}
+                    className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-colors ${
+                      theme === 'dark' ? 'border-gray-600 hover:bg-gray-700 text-gray-200' : 'border-gray-300 hover:bg-gray-100 text-gray-700'
+                    }`}
+                  >
+                    <FaPlus size={11} />
+                  </button>
+                </div>
+                {errors.stock && <p className="text-red-400 text-xs mt-1">{errors.stock}</p>}
+              </div>
+            </>
+          )}
+
+          {/* Unidad Medida for VARIANTES */}
+          {form.tipoProducto === 'VARIANTES' && (
             <div>
               <label className={`text-xs font-semibold uppercase ${ds.muted}`}>
-                Unidad Medida SUNAT
+                Unidad de Medida Base
               </label>
               <select
                 name="unidadMedida"
@@ -502,269 +699,239 @@ const AddProductPanel = ({ onClose, editItem = null }) => {
                   <option key={u.codigo} value={u.codigo}>{u.label}</option>
                 ))}
               </select>
-            </div>
-          </div>
-
-          {/* Código de barras del Producto Padre */}
-          <div>
-            <div className="flex justify-between items-center">
-              <label className={`text-xs font-semibold uppercase ${ds.muted}`}>
-                Código de Barras Padre <span className="text-[10px] font-normal">(Opcional)</span>
-              </label>
-              <button
-                type="button"
-                onClick={() => setForm(p => ({ ...p, codigoBarras: generateUniqueBarcode() }))}
-                className="text-xs text-yellow-500 hover:underline flex items-center gap-1"
-              >
-                <FaBarcode size={10} /> Autogenerar
-              </button>
-            </div>
-            <input
-              name="codigoBarras"
-              value={form.codigoBarras}
-              onChange={e => setForm(p => ({ ...p, codigoBarras: e.target.value.replace(/\D/g, '') }))}
-              placeholder="Identificador único numérico (mín. 6 dígitos)"
-              maxLength={20}
-              className={`w-full mt-1 px-3 py-2 border rounded-xl text-sm outline-none focus:ring-2 focus:ring-yellow-500 ${ds.inputCls} ${errors.codigoBarras ? 'border-red-500' : ''}`}
-            />
-            {errors.codigoBarras && <p className="text-red-400 text-xs mt-1">{errors.codigoBarras}</p>}
-          </div>
-
-          {/* SECTION: Standard Product Stock */}
-          {form.tipoProducto === 'ESTANDAR' && (
-            <div className={`p-4 rounded-2xl border ${theme === 'dark' ? 'bg-gray-800/40 border-gray-700' : 'bg-gray-50 border-gray-200'}`}>
-              <div className="flex justify-between items-center mb-2">
-                <label className={`text-xs font-bold uppercase tracking-wider ${ds.text}`}>
-                  {isDecimal ? `Stock Físico Fraccionado (${form.unidadMedida})` : 'Stock Físico (Unidades)'}
-                </label>
-                {isDecimal && (
-                  <span className="text-xs font-semibold text-blue-500 bg-blue-500/10 px-2 py-0.5 rounded-full">
-                    permite_decimales: true (Paso 0.001)
-                  </span>
-                )}
-              </div>
-
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => changeStock(-1)}
-                  className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-colors ${
-                    theme === 'dark' ? 'border-gray-600 hover:bg-gray-700 text-gray-200' : 'border-gray-300 hover:bg-gray-100 text-gray-700'
-                  }`}
-                >
-                  <FaMinus size={11} />
-                </button>
-                <input
-                  type="number"
-                  value={form.stock}
-                  onChange={handleStockChange}
-                  min={isDecimal ? '0.001' : '1'}
-                  step={isDecimal ? '0.001' : '1'}
-                  placeholder={isDecimal ? '25.500' : '10'}
-                  className={`flex-1 px-3 py-2 border rounded-xl text-sm text-center font-bold outline-none focus:ring-2 focus:ring-yellow-500 ${ds.inputCls}`}
-                />
-                <button
-                  type="button"
-                  onClick={() => changeStock(1)}
-                  className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-colors ${
-                    theme === 'dark' ? 'border-gray-600 hover:bg-gray-700 text-gray-200' : 'border-gray-300 hover:bg-gray-100 text-gray-700'
-                  }`}
-                >
-                  <FaPlus size={11} />
-                </button>
-              </div>
-              {errors.stock && <p className="text-red-400 text-xs mt-1">{errors.stock}</p>}
+              <p className={`text-[11px] mt-1 ${ds.subtle}`}>
+                ℹ️ Nota: En productos con variantes, el precio de venta, costo y código de barras se definen individualmente por cada variante en la matriz.
+              </p>
             </div>
           )}
 
-          {/* SECTION: Product with Variants (Matrix Size / Color) */}
+          {/* SECTION: Product with Variants (Dynamic Matrix Constructor) */}
           {form.tipoProducto === 'VARIANTES' && (
             <div className={`p-4 rounded-2xl border space-y-4 ${theme === 'dark' ? 'bg-gray-800/40 border-gray-700' : 'bg-gray-50 border-gray-200'}`}>
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3 border-gray-200 dark:border-gray-700">
                 <div className="flex items-center gap-2">
-                  <FaTh className="text-yellow-500" size={14} />
-                  <span className={`text-xs font-bold uppercase tracking-wider ${ds.text}`}>
-                    Constructor de Matriz (Tallas y Colores)
-                  </span>
-                </div>
-                <Btn type="button" size="sm" variant="primary" onClick={generateMatrix} className="bg-yellow-500! text-black! hover:bg-yellow-400!">
-                  Generar Combinaciones
-                </Btn>
-              </div>
-
-              {/* Tallas Selector */}
-              <div>
-                <label className={`text-[11px] font-semibold uppercase mb-1 block ${ds.muted}`}>
-                  Tallas a Incluir:
-                </label>
-                <div className="flex flex-wrap gap-1.5 mb-2">
-                  {PRESET_TALLAS.map(talla => {
-                    const active = selectedTallas.includes(talla);
-                    return (
-                      <button
-                        key={talla}
-                        type="button"
-                        onClick={() => {
-                          setSelectedTallas(prev => prev.includes(talla) ? prev.filter(t => t !== talla) : [...prev, talla]);
-                        }}
-                        className={`px-2.5 py-1 text-xs rounded-lg font-bold border transition-colors ${
-                          active
-                            ? 'bg-yellow-500 text-black border-yellow-500'
-                            : theme === 'dark' ? 'bg-gray-800 border-gray-600 text-gray-300' : 'bg-white border-gray-300 text-gray-700'
-                        }`}
-                      >
-                        {talla}
-                      </button>
-                    );
-                  })}
+                  <FaTh className="text-yellow-500" size={16} />
+                  <div>
+                    <span className={`text-xs font-bold uppercase tracking-wider block ${ds.text}`}>
+                      Constructor de Matriz de Variantes
+                    </span>
+                    <span className={`text-[11px] ${ds.subtle}`}>
+                      Personaliza atributos según tu negocio (ej. Medida, Rosca, Material, Voltaje, Talla, Color).
+                    </span>
+                  </div>
                 </div>
                 <div className="flex gap-2">
-                  <input
-                    value={customTallaInput}
-                    onChange={e => setCustomTallaInput(e.target.value)}
-                    placeholder="Agregar otra talla personalizada..."
-                    className={`flex-1 px-3 py-1.5 text-xs rounded-xl border outline-none ${ds.inputCls}`}
-                  />
                   <Btn
                     type="button"
                     size="sm"
                     variant="secondary"
-                    onClick={() => {
-                      if (customTallaInput.trim() && !selectedTallas.includes(customTallaInput.trim())) {
-                        setSelectedTallas([...selectedTallas, customTallaInput.trim()]);
-                        setCustomTallaInput('');
-                      }
-                    }}
+                    onClick={handleAddAttribute}
+                    className="flex items-center gap-1.5 text-xs"
                   >
-                    + Añadir
+                    <FaPlus size={10} /> Añadir Atributo
                   </Btn>
-                </div>
-              </div>
-
-              {/* Colores Selector */}
-              <div>
-                <label className={`text-[11px] font-semibold uppercase mb-1 block ${ds.muted}`}>
-                  Colores a Incluir:
-                </label>
-                <div className="flex flex-wrap gap-1.5 mb-2">
-                  {PRESET_COLORES.map(color => {
-                    const active = selectedColores.includes(color);
-                    return (
-                      <button
-                        key={color}
-                        type="button"
-                        onClick={() => {
-                          setSelectedColores(prev => prev.includes(color) ? prev.filter(c => c !== color) : [...prev, color]);
-                        }}
-                        className={`px-2.5 py-1 text-xs rounded-lg font-bold border transition-colors ${
-                          active
-                            ? 'bg-yellow-500 text-black border-yellow-500'
-                            : theme === 'dark' ? 'bg-gray-800 border-gray-600 text-gray-300' : 'bg-white border-gray-300 text-gray-700'
-                        }`}
-                      >
-                        {color}
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    value={customColorInput}
-                    onChange={e => setCustomColorInput(e.target.value)}
-                    placeholder="Agregar otro color personalizado..."
-                    className={`flex-1 px-3 py-1.5 text-xs rounded-xl border outline-none ${ds.inputCls}`}
-                  />
                   <Btn
                     type="button"
                     size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      if (customColorInput.trim() && !selectedColores.includes(customColorInput.trim())) {
-                        setSelectedColores([...selectedColores, customColorInput.trim()]);
-                        setCustomColorInput('');
-                      }
-                    }}
+                    variant="primary"
+                    onClick={generateMatrix}
+                    className="bg-yellow-500! text-black! hover:bg-yellow-400! flex items-center gap-1.5 font-bold text-xs"
                   >
-                    + Añadir
+                    <FaMagic size={10} /> Generar Combinaciones
                   </Btn>
                 </div>
               </div>
 
-              {/* Matrix Table */}
+              {/* Atributos Dinámicos y sus Opciones */}
+              <div className="space-y-3">
+                {atributosDef.map((attr, index) => (
+                  <div
+                    key={attr.id}
+                    className={`p-3 rounded-xl border ${theme === 'dark' ? 'bg-gray-900/60 border-gray-700' : 'bg-white border-gray-200'} space-y-2`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 flex-1">
+                        <span className="text-[11px] font-bold text-yellow-500">
+                          {index + 1}.
+                        </span>
+                        <input
+                          type="text"
+                          value={attr.nombre}
+                          onChange={(e) => handleUpdateAttrName(attr.id, e.target.value)}
+                          placeholder="Nombre del Atributo (ej. Medida, Rosca, Talla...)"
+                          className={`font-bold text-xs px-2.5 py-1 rounded-lg border outline-none focus:ring-1 focus:ring-yellow-500 w-full max-w-xs ${ds.inputCls}`}
+                        />
+                      </div>
+                      {atributosDef.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteAttribute(attr.id)}
+                          className="text-red-400 hover:text-red-500 p-1.5 rounded-lg transition-colors"
+                          title="Eliminar este atributo"
+                        >
+                          <FaTrash size={12} />
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Chips de Opciones actuales */}
+                    <div className="flex flex-wrap gap-1.5">
+                      {attr.opciones.map((opt) => (
+                        <span
+                          key={opt}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-yellow-500/15 border border-yellow-500/40 text-yellow-600 dark:text-yellow-400 text-xs font-bold"
+                        >
+                          {opt}
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveOption(attr.id, opt)}
+                            className="hover:text-red-400 font-normal leading-none"
+                            title="Remover opción"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                      {attr.opciones.length === 0 && (
+                        <span className={`text-[11px] italic ${ds.subtle}`}>
+                          Sin opciones aún. Añade al menos una opción abajo.
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Input para agregar opción a este atributo */}
+                    <div className="flex gap-2 pt-1">
+                      <input
+                        type="text"
+                        value={newOptionInputs[attr.id] || ''}
+                        onChange={(e) => setNewOptionInputs({ ...newOptionInputs, [attr.id]: e.target.value })}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddOption(attr.id);
+                          }
+                        }}
+                        placeholder={`Añadir opción para ${attr.nombre}... (Presiona Enter o Añadir)`}
+                        className={`flex-1 px-3 py-1.5 text-xs rounded-xl border outline-none ${ds.inputCls}`}
+                      />
+                      <Btn
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => handleAddOption(attr.id)}
+                      >
+                        + Añadir
+                      </Btn>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Matriz de Variantes Generadas */}
               <div>
                 <div className="flex justify-between items-center mb-1.5">
                   <span className={`text-xs font-bold uppercase ${ds.text}`}>
-                    SKUs Hijos Generados ({variantes.length})
+                    Matriz de Variantes ({variantes.length} combinaciones)
                   </span>
                   <span className="text-xs font-bold text-yellow-500">
-                    Stock Total Consolidado: {form.stock} unid.
+                    Stock Total Consolidado: {totalVariantStock} {form.unidadMedida || 'unid'}
                   </span>
                 </div>
 
-                {errors.variantes && <p className="text-red-400 text-xs mb-2">{errors.variantes}</p>}
+                {errors.variantes && <p className="text-red-400 text-xs mb-2 font-semibold">{errors.variantes}</p>}
 
                 {variantes.length === 0 ? (
-                  <p className={`text-xs italic py-4 text-center border border-dashed rounded-xl ${ds.muted}`}>
-                    Presiona "Generar Combinaciones" para crear la matriz de variantes.
-                  </p>
+                  <div className={`text-xs italic py-6 text-center border-2 border-dashed rounded-xl ${ds.muted}`}>
+                    <p>Configura tus atributos arriba y haz clic en <strong>"Generar Combinaciones"</strong>.</p>
+                    <p className="text-[11px] mt-1 text-gray-500">
+                      Cada combinación tendrá su propio precio de venta, costo de compra, SKU y código de barras.
+                    </p>
+                  </div>
                 ) : (
-                  <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-gray-700 max-h-60 overflow-y-auto">
+                  <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-gray-700 max-h-72 overflow-y-auto">
                     <table className="w-full text-xs">
                       <thead className={theme === 'dark' ? 'bg-gray-800 text-gray-300' : 'bg-gray-100 text-gray-700'}>
                         <tr>
-                          <th className="py-2 px-2 text-left">Talla</th>
-                          <th className="py-2 px-2 text-left">Color</th>
-                          <th className="py-2 px-2 text-left">SKU Hijo</th>
-                          <th className="py-2 px-2 text-left">Cód. Barras</th>
-                          <th className="py-2 px-2 text-center w-20">Stock</th>
-                          <th className="py-2 px-2 text-center w-20">Precio S/.</th>
-                          <th className="py-2 px-2 text-center"></th>
+                          <th className="py-2.5 px-3 text-left">Variante / Atributos</th>
+                          <th className="py-2.5 px-2 text-left">SKU Hijo</th>
+                          <th className="py-2.5 px-2 text-left">Cód. Barras</th>
+                          <th className="py-2.5 px-2 text-center w-24">Costo S/.</th>
+                          <th className="py-2.5 px-2 text-center w-24">Precio S/.</th>
+                          <th className="py-2.5 px-2 text-center w-20">Stock</th>
+                          <th className="py-2.5 px-2 text-center w-10"></th>
                         </tr>
                       </thead>
                       <tbody>
                         {variantes.map(v => (
-                          <tr key={v.id} className="border-t border-gray-200 dark:border-gray-700/60">
-                            <td className="py-1.5 px-2 font-bold">{v.talla}</td>
-                            <td className="py-1.5 px-2">{v.color}</td>
-                            <td className="py-1.5 px-2">
+                          <tr key={v.id} className="border-t border-gray-200 dark:border-gray-700/60 hover:bg-black/5 dark:hover:bg-white/5">
+                            <td className="py-2 px-3 font-bold">
+                              <Badge color="yellow" size="sm">
+                                {getVariantLabel(v)}
+                              </Badge>
+                            </td>
+                            <td className="py-2 px-2">
                               <input
-                                value={v.sku}
+                                value={v.sku || ''}
                                 onChange={e => updateVariantRow(v.id, 'sku', e.target.value)}
-                                className={`w-28 px-1.5 py-0.5 border rounded text-[11px] ${ds.inputCls}`}
+                                placeholder="SKU-001"
+                                className={`w-28 px-2 py-1 border rounded text-[11px] font-mono outline-none ${ds.inputCls}`}
                               />
                             </td>
-                            <td className="py-1.5 px-2">
-                              <input
-                                value={v.barcode}
-                                onChange={e => updateVariantRow(v.id, 'barcode', e.target.value)}
-                                className={`w-28 px-1.5 py-0.5 border rounded text-[11px] ${ds.inputCls}`}
-                              />
+                            <td className="py-2 px-2">
+                              <div className="flex items-center gap-1">
+                                <input
+                                  value={v.barcode || ''}
+                                  onChange={e => updateVariantRow(v.id, 'barcode', e.target.value.replace(/\D/g, ''))}
+                                  placeholder="775..."
+                                  className={`w-28 px-2 py-1 border rounded text-[11px] font-mono outline-none ${ds.inputCls}`}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => updateVariantRow(v.id, 'barcode', generateUniqueBarcode())}
+                                  className="text-yellow-500 hover:text-yellow-400 p-1"
+                                  title="Autogenerar código de barras"
+                                >
+                                  <FaBarcode size={12} />
+                                </button>
+                              </div>
                             </td>
-                            <td className="py-1.5 px-2 text-center">
-                              <input
-                                type="number"
-                                min="0"
-                                value={v.stock}
-                                onChange={e => updateVariantRow(v.id, 'stock', parseInt(e.target.value, 10) || 0)}
-                                className={`w-16 px-1 py-0.5 text-center font-bold border rounded ${ds.inputCls}`}
-                              />
-                            </td>
-                            <td className="py-1.5 px-2 text-center">
+                            <td className="py-2 px-2 text-center">
                               <input
                                 type="number"
                                 step="0.01"
-                                value={v.precio}
-                                onChange={e => updateVariantRow(v.id, 'precio', parseFloat(e.target.value) || 0)}
-                                className={`w-16 px-1 py-0.5 text-center border rounded ${ds.inputCls}`}
+                                min="0"
+                                value={v.costo ?? ''}
+                                onChange={e => updateVariantRow(v.id, 'costo', parseFloat(e.target.value) || 0)}
+                                className={`w-20 px-2 py-1 text-center font-bold border rounded outline-none ${ds.inputCls}`}
                               />
                             </td>
-                            <td className="py-1.5 px-2 text-center">
+                            <td className="py-2 px-2 text-center">
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                value={v.precio ?? ''}
+                                onChange={e => updateVariantRow(v.id, 'precio', parseFloat(e.target.value) || 0)}
+                                className={`w-20 px-2 py-1 text-center font-bold border rounded text-green-500 outline-none ${ds.inputCls}`}
+                              />
+                            </td>
+                            <td className="py-2 px-2 text-center">
+                              <input
+                                type="number"
+                                min="0"
+                                value={v.stock ?? ''}
+                                onChange={e => updateVariantRow(v.id, 'stock', parseInt(e.target.value, 10) || 0)}
+                                className={`w-16 px-1.5 py-1 text-center font-bold border rounded outline-none ${ds.inputCls}`}
+                              />
+                            </td>
+                            <td className="py-2 px-2 text-center">
                               <button
                                 type="button"
                                 onClick={() => deleteVariantRow(v.id)}
-                                className="text-red-400 hover:text-red-500 p-1"
+                                className="text-red-400 hover:text-red-500 p-1 transition-colors"
+                                title="Eliminar fila"
                               >
-                                <FaTrash size={10} />
+                                <FaTrash size={11} />
                               </button>
                             </td>
                           </tr>
@@ -777,32 +944,64 @@ const AddProductPanel = ({ onClose, editItem = null }) => {
             </div>
           )}
 
-          {/* Imagen */}
-          <div>
-            <label className={`text-xs font-semibold uppercase ${ds.muted}`}>Imagen del Producto</label>
+          {/* Imagen del Producto (URL o Explorador) */}
+          <div className="space-y-2">
+            <label className={`text-xs font-semibold uppercase ${ds.muted}`}>
+              Imagen del Producto <span className="text-[10px] font-normal lowercase opacity-80">(opcional: por URL o explorador de archivo)</span>
+            </label>
+
+            {/* URL Input */}
+            <div className="flex items-center gap-2">
+              <span className={`text-[11px] px-2.5 py-1.5 border rounded-xl font-mono shrink-0 ${theme === 'dark' ? 'bg-gray-800 border-gray-700 text-gray-400' : 'bg-gray-100 border-gray-300 text-gray-500'}`}>
+                URL
+              </span>
+              <input
+                type="url"
+                name="imagenUrl"
+                value={form.imagenUrl || ''}
+                onChange={handleImageUrlChange}
+                placeholder="https://ejemplo.com/imagen.jpg (o usa el explorador abajo)"
+                className={`w-full px-3 py-1.5 border rounded-xl text-xs outline-none focus:ring-1 focus:ring-yellow-500 ${ds.inputCls}`}
+              />
+            </div>
+
+            {/* Explorador de archivos */}
             <div
               onClick={() => imgRef.current?.click()}
-              className={`mt-1 border-2 border-dashed rounded-xl flex flex-col items-center justify-center py-6 cursor-pointer transition-colors ${
+              className={`border-2 border-dashed rounded-xl flex flex-col items-center justify-center py-5 cursor-pointer transition-colors ${
                 theme === 'dark' ? 'border-gray-600 hover:border-gray-400' : 'border-gray-300 hover:border-gray-500'
               }`}
             >
               {form.imagen ? (
-                <img src={form.imagen} alt="preview" className="max-h-28 object-contain rounded-lg" />
+                <div className="flex flex-col items-center gap-1">
+                  <img
+                    src={form.imagen}
+                    alt="preview"
+                    className="max-h-28 object-contain rounded-lg shadow-sm"
+                    onError={(e) => { e.target.style.display = 'none'; }}
+                  />
+                  <span className={`text-[10px] ${ds.subtle}`}>
+                    Click para cambiar archivo
+                  </span>
+                </div>
               ) : (
                 <>
-                  <MdFileUpload size={32} className={ds.subtle} />
-                  <p className={`text-xs mt-1 ${ds.subtle}`}>Subir imagen PNG o JPG</p>
+                  <MdFileUpload size={30} className={ds.subtle} />
+                  <p className={`text-xs mt-1 ${ds.subtle}`}>
+                    Subir desde explorador de archivos (PNG, JPG)
+                  </p>
                 </>
               )}
             </div>
             <input ref={imgRef} type="file" accept="image/*" onChange={handleImg} className="hidden" />
+
             {form.imagen && (
               <button
                 type="button"
-                onClick={() => setForm(p => ({ ...p, imagen: null }))}
-                className="text-xs text-red-400 hover:text-red-300 mt-1"
+                onClick={() => setForm(p => ({ ...p, imagen: null, imagenUrl: '' }))}
+                className="text-xs text-red-400 hover:text-red-300 mt-0.5 inline-block"
               >
-                Eliminar imagen
+                ✕ Quitar imagen
               </button>
             )}
           </div>
@@ -876,4 +1075,3 @@ const AddProductPanel = ({ onClose, editItem = null }) => {
 };
 
 export default AddProductPanel;
-

@@ -71,3 +71,14 @@ export const sucursalNombre = (sucursales, id) =>
 /** Select nativo con el mismo estilo que Input (useDS.inputDarkFilled). */
 export const selectCls = (ds) =>
   `w-full border rounded-xl outline-none transition-colors px-4 py-2.5 text-sm ${ds.inputDarkFilled}`;
+
+export const accountStatus = (cuenta, date = todayISO()) => {
+  if (cuenta.estado === 'ANULADO') return 'ANULADO';
+  if (Number(cuenta.saldo_pendiente) <= 0) return 'PAGADO';
+  if (cuenta.fecha_vencimiento && cuenta.fecha_vencimiento < date) return 'VENCIDO';
+  return Number(cuenta.monto_pagado) > 0 ? 'PARCIAL' : 'PENDIENTE';
+};
+
+export const totalBalance = (accounts) =>
+  accounts.reduce((sum, account) => sum + Math.round(Number(account.saldo_pendiente) * 100), 0) / 100;
+

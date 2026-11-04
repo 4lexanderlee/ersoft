@@ -179,7 +179,7 @@ const CuentasPanel = ({ tipo }) => {
               leftIcon={<FaPlus size={11} />}
               onClick={() => { setAviso(''); setShowNuevaCxP(true); }}
             >
-              + Nueva Cuenta por Pagar (Proveedor)
+              Nueva Cuenta por Pagar (Proveedor)
             </Btn>
           )}
         </div>
