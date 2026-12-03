@@ -3,9 +3,9 @@
 export const MODULO_RBAC = 'rendiciones_cxc_cxp';
 
 const DEFAULT_SUCURSALES = [
-  { id: '1', nombre: 'Sede Principal' },
-  { id: '2', nombre: 'Sede Norte' },
-  { id: '3', nombre: 'Sede Sur' },
+  { id: '1', nombre: 'Sede Principal', encargado: 'Alexander Lee' },
+  { id: '2', nombre: 'Sede Norte', encargado: 'Juan Perez' },
+  { id: '3', nombre: 'Sede Sur', encargado: 'Maria Gomez' },
 ];
 
 /** Lee las sucursales configuradas en Empresa (localStorage) con fallback a las de ejemplo. */
@@ -82,3 +82,69 @@ export const accountStatus = (cuenta, date = todayISO()) => {
 export const totalBalance = (accounts) =>
   accounts.reduce((sum, account) => sum + Math.round(Number(account.saldo_pendiente) * 100), 0) / 100;
 
+
+/* ─── Tesorería: Cuentas Financieras y Kardex de Tesorería ───────────────── */
+
+export const formatMoneda = (n, moneda = 'PEN') =>
+  `${moneda === 'USD' ? '$' : 'S/'} ${(Number(n) || 0).toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+export const TIPO_CUENTA_LABEL = {
+  EFECTIVO: 'Efectivo',
+  BANCO: 'Banco',
+  BILLETERA_DIGITAL: 'Billetera digital',
+  PASARELA_POS: 'Pasarela POS',
+};
+
+export const TIPO_CUENTA_COLOR = {
+  EFECTIVO: 'green',
+  BANCO: 'blue',
+  BILLETERA_DIGITAL: 'indigo',
+  PASARELA_POS: 'teal',
+};
+
+export const TIPO_MOVIMIENTO_LABEL = {
+  INGRESO: 'Ingreso',
+  EGRESO: 'Egreso',
+  TRANSFERENCIA_ENTRADA: 'Transf. entrada',
+  TRANSFERENCIA_SALIDA: 'Transf. salida',
+  APERTURA: 'Apertura',
+};
+
+export const TIPO_MOVIMIENTO_COLOR = {
+  INGRESO: 'green',
+  EGRESO: 'red',
+  TRANSFERENCIA_ENTRADA: 'teal',
+  TRANSFERENCIA_SALIDA: 'amber',
+  APERTURA: 'gray',
+};
+
+export const CONCILIACION_COLOR = {
+  POR_CONCILIAR: 'amber',
+  CONCILIADO: 'green',
+};
+
+/** Etiqueta de ámbito de una cuenta o movimiento: nombre de sucursal o "Corporativa". */
+export const alcanceLabel = (sucursales, sucursalId, esCorporativa) =>
+  esCorporativa ? 'Corporativa' : sucursalNombre(sucursales, sucursalId);
+
+/** Sugiere el tipo de cuenta según el método de pago del cobro/pago. */
+export const sugerirCuentaPorMetodo = (metodo, cuentas) => {
+  const preferido = {
+    'Efectivo': 'EFECTIVO',
+    'Transferencia': 'BANCO',
+    'Depósito en cuenta': 'BANCO',
+    'Yape / Plin': 'BILLETERA_DIGITAL',
+    'Tarjeta': 'PASARELA_POS',
+  }[metodo];
+  return (cuentas.find((c) => c.tipo_cuenta === preferido) || cuentas[0])?.id || '';
+};
+
+/** Texto de opción para selectores de cuenta financiera. */
+export const cuentaOptionLabel = (cuenta) =>
+  `${cuenta.nombre} · ${TIPO_CUENTA_LABEL[cuenta.tipo_cuenta]} · ${formatMoneda(cuenta.saldo_actual, cuenta.moneda)}`;
+
+export const formatFechaHora = (iso) => {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso || '');
+  return d.toLocaleString('es-PE', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Lima' });
+};

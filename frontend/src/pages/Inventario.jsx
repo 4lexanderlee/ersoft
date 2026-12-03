@@ -31,6 +31,7 @@ import Card from '../components/ui/Card';
 import Badge from '../components/ui/Badge';
 import EmptyState from '../components/ui/EmptyState';
 import RefreshButton from '../components/ui/RefreshButton';
+import PaginationBar from '../components/ui/PaginationBar';
 
 // Panels
 import ActionMenuPanel from '../components/inventario/ActionMenuPanel';
@@ -367,59 +368,6 @@ const ServicioCard = ({ item, onEdit, onDelete, selectMode, isSelected, toggleSe
       {item.descripcion && <p className={`text-xs text-center line-clamp-2 ${ds.subtle}`}>{item.descripcion}</p>}
       <CatChips item={item} ds={ds} />
     </Card>
-  );
-};
-
-/* ─── Pagination Component ──────────────────────────────────────── */
-const PaginationControls = ({ currentPage, totalItems, pageSize, onPageChange, ds }) => {
-  const totalPages = Math.ceil(totalItems / pageSize) || 1;
-  const startItem = totalItems === 0 ? 0 : (currentPage - 1) * pageSize + 1;
-  const endItem = Math.min(currentPage * pageSize, totalItems);
-
-  return (
-    <div className={`flex items-center justify-between px-5 py-3 border-t ${ds.divider} flex-wrap gap-2`}>
-      <span className={`text-xs ${ds.muted}`}>
-        Mostrando <strong className={ds.text}>{startItem}-{endItem}</strong> de <strong className={ds.text}>{totalItems}</strong> registros
-      </span>
-      {totalPages > 1 && (
-        <div className="flex items-center gap-1.5">
-          <Btn
-            variant="secondary"
-            size="sm"
-            disabled={currentPage === 1}
-            onClick={() => onPageChange(currentPage - 1)}
-          >
-            ‹ Anterior
-          </Btn>
-          {Array.from({ length: totalPages }, (_, i) => i + 1).map(p => {
-            if (totalPages > 6 && Math.abs(p - currentPage) > 2 && p !== 1 && p !== totalPages) {
-              return null;
-            }
-            return (
-              <button
-                key={p}
-                onClick={() => onPageChange(p)}
-                className={`w-7 h-7 rounded-lg text-xs font-bold transition-colors ${
-                  currentPage === p
-                    ? 'bg-yellow-500 text-black shadow-xs'
-                    : `${ds.iconColor} hover:bg-gray-200 dark:hover:bg-gray-800`
-                }`}
-              >
-                {p}
-              </button>
-            );
-          })}
-          <Btn
-            variant="secondary"
-            size="sm"
-            disabled={currentPage === totalPages}
-            onClick={() => onPageChange(currentPage + 1)}
-          >
-            Siguiente ›
-          </Btn>
-        </div>
-      )}
-    </div>
   );
 };
 
@@ -1174,15 +1122,19 @@ const Inventario = () => {
   const filteredServicios = applyFilters(myServicios);
 
   // Paginated slices (25 per page)
+  const totalProductPages = Math.max(1, Math.ceil(filteredProductos.length / PAGE_SIZE));
+  const safeProductPage = Math.min(Math.max(1, currentPage), totalProductPages);
   const paginatedProductos = useMemo(() => {
-    const start = (currentPage - 1) * PAGE_SIZE;
+    const start = (safeProductPage - 1) * PAGE_SIZE;
     return filteredProductos.slice(start, start + PAGE_SIZE);
-  }, [filteredProductos, currentPage]);
+  }, [filteredProductos, safeProductPage]);
 
+  const totalServicioPages = Math.max(1, Math.ceil(filteredServicios.length / PAGE_SIZE));
+  const safeServicioPage = Math.min(Math.max(1, currentPage), totalServicioPages);
   const paginatedServicios = useMemo(() => {
-    const start = (currentPage - 1) * PAGE_SIZE;
+    const start = (safeServicioPage - 1) * PAGE_SIZE;
     return filteredServicios.slice(start, start + PAGE_SIZE);
-  }, [filteredServicios, currentPage]);
+  }, [filteredServicios, safeServicioPage]);
 
   // Bulk selection helpers
   const enterSelectMode = () => {
@@ -1371,13 +1323,13 @@ const Inventario = () => {
                 )}
               </div>
 
-              {/* Strict 25-record pagination */}
-              <PaginationControls
-                currentPage={currentPage}
+              {/* Barra de Paginación idéntica a Tesorería */}
+              <PaginationBar
+                currentPage={safeProductPage}
                 totalItems={filteredProductos.length}
                 pageSize={PAGE_SIZE}
                 onPageChange={setCurrentPage}
-                ds={ds}
+                itemLabel="productos"
               />
             </div>
           )}
@@ -1405,13 +1357,13 @@ const Inventario = () => {
                 )}
               </div>
 
-              {/* Strict 25-record pagination */}
-              <PaginationControls
-                currentPage={currentPage}
+              {/* Barra de Paginación idéntica a Tesorería */}
+              <PaginationBar
+                currentPage={safeServicioPage}
                 totalItems={filteredServicios.length}
                 pageSize={PAGE_SIZE}
                 onPageChange={setCurrentPage}
-                ds={ds}
+                itemLabel="servicios"
               />
             </div>
           )}

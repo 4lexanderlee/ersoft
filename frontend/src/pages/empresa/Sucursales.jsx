@@ -5,14 +5,14 @@ import { useAuth } from '../../context/AuthContext';
 import { useEmpresa } from '../../context/EmpresaContext';
 import { useDS } from '../../hooks/useDS';
 import {
-  FaPlus, FaPencilAlt, FaTrash, FaBuilding, FaMapMarkerAlt, FaPhoneAlt, FaUser, FaTimes, FaSave, FaCalendarAlt
+  FaPlus, FaPencilAlt, FaTrash, FaBuilding, FaMapMarkerAlt, FaPhoneAlt, FaUser, FaTimes, FaSave, FaCalendarAlt, FaDesktop
 } from 'react-icons/fa';
 import PageHeader from '../../components/ui/PageHeader';
 
 const DEFAULT_SUCURSALES = [
-  { id: '1', nombre: 'Sede Principal', direccion: 'Av. Pardo y Aliaga 640, Piso 3', telefono: '975262030', distrito: 'Miraflores', ciudad: 'Lima', encargado: 'Alexander Lee', codigoEstablecimiento: '0000', ubigeo: '150122', fechaCreacion: '15/01/2025' },
-  { id: '2', nombre: 'Sede Norte', direccion: 'Av. Alfredo Mendiola 3600', telefono: '987654321', distrito: 'Los Olivos', ciudad: 'Lima', encargado: 'Juan Perez', codigoEstablecimiento: '0001', ubigeo: '150117', fechaCreacion: '10/02/2025' },
-  { id: '3', nombre: 'Sede Sur', direccion: 'Av. Ejercito 710', telefono: '954282930', distrito: 'Yanahuara', ciudad: 'Arequipa', encargado: 'Maria Gomez', codigoEstablecimiento: '0002', ubigeo: '040120', fechaCreacion: '20/03/2025' },
+  { id: '1', nombre: 'Sede Principal', direccion: 'Av. Pardo y Aliaga 640, Piso 3', telefono: '975262030', distrito: 'Miraflores', ciudad: 'Lima', encargado: 'Alexander Lee', codigoEstablecimiento: '0000', ubigeo: '150122', fechaCreacion: '15/01/2025', limiteCajasSimultaneas: 2 },
+  { id: '2', nombre: 'Sede Norte', direccion: 'Av. Alfredo Mendiola 3600', telefono: '987654321', distrito: 'Los Olivos', ciudad: 'Lima', encargado: 'Juan Perez', codigoEstablecimiento: '0001', ubigeo: '150117', fechaCreacion: '10/02/2025', limiteCajasSimultaneas: 1 },
+  { id: '3', nombre: 'Sede Sur', direccion: 'Av. Ejercito 710', telefono: '954282930', distrito: 'Yanahuara', ciudad: 'Arequipa', encargado: 'Maria Gomez', codigoEstablecimiento: '0002', ubigeo: '040120', fechaCreacion: '20/03/2025', limiteCajasSimultaneas: 1 },
 ];
 
 const PasswordModal = ({ onConfirm, onCancel, theme, ds }) => {
@@ -72,6 +72,32 @@ const Sucursales = () => {
     return saved ? JSON.parse(saved) : DEFAULT_SUCURSALES;
   });
 
+  const [activeSessions, setActiveSessions] = useState(() => {
+    try {
+      const all = JSON.parse(localStorage.getItem('ersoft_caja_sesiones')) || [];
+      return all.filter(s => ['ABIERTO', 'ABIERTA'].includes(String(s?.estado || '').toUpperCase()));
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    const syncSessions = () => {
+      try {
+        const all = JSON.parse(localStorage.getItem('ersoft_caja_sesiones')) || [];
+        setActiveSessions(all.filter(s => ['ABIERTO', 'ABIERTA'].includes(String(s?.estado || '').toUpperCase())));
+      } catch {
+        setActiveSessions([]);
+      }
+    };
+    window.addEventListener('storage', syncSessions);
+    window.addEventListener('focus', syncSessions);
+    return () => {
+      window.removeEventListener('storage', syncSessions);
+      window.removeEventListener('focus', syncSessions);
+    };
+  }, []);
+
   const [modalOpen, setModalOpen] = useState(false);
   const [editingBranch, setEditingBranch] = useState(null);
   const [form, setForm] = useState({
@@ -82,7 +108,8 @@ const Sucursales = () => {
     ciudad: '',
     encargado: '',
     codigoEstablecimiento: '',
-    ubigeo: ''
+    ubigeo: '',
+    limiteCajasSimultaneas: 1,
   });
   const [errors, setErrors] = useState({});
 
@@ -96,6 +123,8 @@ const Sucursales = () => {
 
   // Sync Sede Principal's fields dynamically from empresa context
   const displaySucursales = sucursales.map(branch => {
+    const rawLimit = branch.limiteCajasSimultaneas ?? (branch.id === '1' ? empresa.limiteCajasSimultaneas : null);
+    const limiteCajasSimultaneas = Math.max(1, parseInt(rawLimit, 10) || (branch.id === '1' ? 2 : 1));
     if (branch.id === '1') {
       return {
         ...branch,
@@ -108,11 +137,13 @@ const Sucursales = () => {
         codigoEstablecimiento: empresa.codigoEstablecimiento || branch.codigoEstablecimiento || '0000',
         ubigeo: empresa.ubigeo || branch.ubigeo || '150122',
         fechaCreacion: branch.fechaCreacion || '15/01/2025',
+        limiteCajasSimultaneas,
       };
     }
     return {
       ...branch,
       fechaCreacion: branch.fechaCreacion || '15/01/2025',
+      limiteCajasSimultaneas,
     };
   });
 
@@ -168,6 +199,13 @@ const Sucursales = () => {
       temp.encargado = 'El encargado no puede superar los 40 caracteres.';
     }
 
+    const lim = Number(form.limiteCajasSimultaneas);
+    if (!form.limiteCajasSimultaneas || isNaN(lim) || lim < 1) {
+      temp.limiteCajasSimultaneas = 'Debe indicar al menos 1 terminal simultánea (mínimo 1).';
+    } else if (lim > 50) {
+      temp.limiteCajasSimultaneas = 'El límite máximo permitido es 50 terminales.';
+    }
+
     setErrors(temp);
     return Object.keys(temp).length === 0;
   };
@@ -182,7 +220,8 @@ const Sucursales = () => {
       ciudad: '',
       encargado: '',
       codigoEstablecimiento: '',
-      ubigeo: ''
+      ubigeo: '',
+      limiteCajasSimultaneas: 1,
     });
     setErrors({});
     setModalOpen(true);
@@ -191,7 +230,10 @@ const Sucursales = () => {
   const handleOpenEdit = (branch) => {
     const actualBranch = displaySucursales.find(b => b.id === branch.id) || branch;
     setEditingBranch(actualBranch);
-    setForm({ ...actualBranch });
+    setForm({
+      ...actualBranch,
+      limiteCajasSimultaneas: actualBranch.limiteCajasSimultaneas || (actualBranch.id === '1' ? 2 : 1),
+    });
     setErrors({});
     setModalOpen(true);
   };
@@ -218,23 +260,30 @@ const Sucursales = () => {
     if (pendingAction.type === 'delete') {
       setSucursales(prev => prev.filter(item => item.id !== pendingAction.id));
     } else if (pendingAction.type === 'save') {
+      const cleanLimit = Math.max(1, parseInt(form.limiteCajasSimultaneas, 10) || 1);
+      const branchData = {
+        ...form,
+        limiteCajasSimultaneas: cleanLimit,
+      };
+
       if (editingBranch) {
         if (editingBranch.id === '1') {
           updateEmpresa({
-            direccion: form.direccion,
-            distrito: form.distrito,
-            ciudad: form.ciudad,
-            telefono: form.telefono,
-            encargado: form.encargado,
-            codigoEstablecimiento: form.codigoEstablecimiento,
-            ubigeo: form.ubigeo,
+            direccion: branchData.direccion,
+            distrito: branchData.distrito,
+            ciudad: branchData.ciudad,
+            telefono: branchData.telefono,
+            encargado: branchData.encargado,
+            codigoEstablecimiento: branchData.codigoEstablecimiento,
+            ubigeo: branchData.ubigeo,
+            limiteCajasSimultaneas: cleanLimit,
           });
         }
-        setSucursales(prev => prev.map(item => item.id === editingBranch.id ? { ...form } : item));
+        setSucursales(prev => prev.map(item => item.id === editingBranch.id ? { ...branchData, id: item.id, fechaCreacion: item.fechaCreacion } : item));
       } else {
         const newId = Date.now().toString();
         const newBranch = {
-          ...form,
+          ...branchData,
           id: newId,
           fechaCreacion: new Date().toLocaleDateString('es-PE'),
         };
@@ -328,6 +377,34 @@ const Sucursales = () => {
                       <span className={`${ds.text} text-xs text-gray-400`}>Creado el: {branch.fechaCreacion}</span>
                     </div>
                   )}
+                </div>
+
+                {/* Límite y estado de terminales de caja */}
+                <div className="flex items-center justify-between mt-2 pt-2.5 border-t border-dashed border-gray-200 dark:border-gray-700/60">
+                  <div className="flex items-center gap-2">
+                    <FaDesktop className="text-yellow-500 shrink-0" size={13} />
+                    <span className={`text-xs font-semibold ${ds.text}`}>
+                      Cajas simultáneas:
+                    </span>
+                    <span className="font-bold text-xs px-2 py-0.5 rounded-md bg-yellow-500/10 text-yellow-600 dark:text-yellow-400">
+                      {branch.limiteCajasSimultaneas} {branch.limiteCajasSimultaneas === 1 ? 'terminal' : 'terminales'}
+                    </span>
+                  </div>
+                  {(() => {
+                    const activeCount = activeSessions.filter(s => String(s.sucursalId ?? s.sucursal_id) === String(branch.id)).length;
+                    const isAtLimit = activeCount >= branch.limiteCajasSimultaneas;
+                    return (
+                      <span className={`text-[11px] font-medium px-2 py-0.5 rounded-full ${
+                        isAtLimit
+                          ? 'bg-amber-500/15 text-amber-500 font-semibold'
+                          : activeCount > 0
+                          ? 'bg-emerald-500/15 text-emerald-500 font-semibold'
+                          : 'bg-gray-500/15 text-gray-400'
+                      }`}>
+                        {activeCount} / {branch.limiteCajasSimultaneas} activa{activeCount === 1 ? '' : 's'}
+                      </span>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -487,6 +564,38 @@ const Sucursales = () => {
                   />
                   {errors.ubigeo && <p className="text-red-400 text-xs mt-1">{errors.ubigeo}</p>}
                 </div>
+              </div>
+
+              {/* Límite de Cajas / Terminales Simultáneas */}
+              <div className="p-3.5 rounded-xl border border-yellow-500/25 bg-yellow-500/5 flex flex-col gap-1.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex-1">
+                    <label className={`text-xs uppercase tracking-wider font-bold block ${ds.text}`}>
+                      Cajas / Terminales en simultáneo <span className="text-red-400">*</span>
+                    </label>
+                    <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
+                      Número máximo de usuarios o cajeros que pueden abrir turno y operar el POS al mismo tiempo en esta sucursal.
+                    </p>
+                  </div>
+                  <div className="w-24 shrink-0">
+                    <input
+                      type="number"
+                      min={1}
+                      max={50}
+                      value={form.limiteCajasSimultaneas ?? 1}
+                      onChange={e => {
+                        const val = e.target.value.replace(/\D/g, '');
+                        setForm(prev => ({ ...prev, limiteCajasSimultaneas: val }));
+                      }}
+                      onKeyDown={onlyDigitsKey}
+                      className={`w-full px-3 py-2 border rounded-lg text-sm font-bold text-center focus:outline-none focus:ring-2 focus:ring-yellow-500 ${ds.inputCls} ${errors.limiteCajasSimultaneas ? 'border-red-500' : ''}`}
+                      placeholder="1"
+                    />
+                  </div>
+                </div>
+                {errors.limiteCajasSimultaneas && (
+                  <p className="text-red-400 text-xs mt-1">{errors.limiteCajasSimultaneas}</p>
+                )}
               </div>
             </div>
 

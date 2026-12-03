@@ -9,7 +9,7 @@ import { simulatedClients } from '../data/simulatedClients';
 import Btn from '../components/ui/Btn';
 import Card from '../components/ui/Card';
 import {
-  FaShoppingCart, FaFileInvoiceDollar, FaTools, FaUsers, FaChartBar, FaCalendarAlt,
+  FaShoppingCart, FaFileInvoiceDollar, FaUsers, FaChartBar, FaCalendarAlt,
   FaLock, FaEye, FaEyeSlash
 } from 'react-icons/fa';
 import { MdInventory } from 'react-icons/md';
@@ -149,8 +149,7 @@ const Principal = () => {
     { label: 'Calendario',              icon: <FaCalendarAlt size={14} />, path: '/calendario' },
     { label: 'Nueva Venta',             icon: <FaShoppingCart size={14} />, path: '/ventas', state: { preloadedClient: currentClient } },
     { label: 'Tickets / Boletas',       icon: <FaFileInvoiceDollar size={14} />, path: '/tbf' },
-    { label: 'Tesorería y Finanzas',             icon: <FaFileInvoiceDollar size={14} />, path: '/tesoreria' },
-    { label: 'Herramientas',            icon: <FaTools size={14} />, path: '/empresa/datos-ubi' },
+    { label: 'Tesorería y Finanzas',             icon: <FaFileInvoiceDollar size={14} />, path: '/tesoreria/cuentas-por-cobrar' },
   ];
 
   return (
@@ -169,7 +168,7 @@ const Principal = () => {
         {quickActions.map(a => (
           <Btn key={a.label} variant="secondary" size="md" leftIcon={a.icon}
             onClick={() => navigate(a.path, a.state ? { state: a.state } : undefined)}
-            className="flex-1 min-w-[130px] justify-center">
+            className="flex-1 min-w-[150px] justify-center">
             {a.label}
           </Btn>
         ))}

@@ -9,10 +9,11 @@ import Btn from '../ui/Btn';
 import Badge from '../ui/Badge';
 import Input from '../ui/Input';
 import EmptyState from '../ui/EmptyState';
+import PaginationBar from '../ui/PaginationBar';
 import GastoRendicionModal from './GastoRendicionModal';
 import {
   loadSucursales, formatPEN, labelCategoria, sucursalNombre,
-  ESTADO_RENDICION_COLOR,
+  ESTADO_RENDICION_COLOR, selectCls, cuentaOptionLabel,
 } from './rendicionesUtils';
 
 const ESTADOS = ['TODOS', 'PENDIENTE_APROBACION', 'APROBADO', 'RECHAZADO'];
@@ -22,12 +23,15 @@ const RendicionesGastoPanel = ({ hideCreate = false, branchId = 'TODAS' }) => {
   const ds = useDS();
   const { user } = useAuth();
   const { can, effectiveSucursalId } = usePermission();
-  const { rendicionesGastos, aprobarRechazarRendicion } = useFinanzas();
+  const { rendicionesGastos, aprobarRechazarRendicion, getCuentasDisponibles } = useFinanzas();
   const sucursales = useMemo(() => loadSucursales(), []);
 
   const [estadoFiltro, setEstadoFiltro] = useState('TODOS');
   const [showModal, setShowModal] = useState(false);
   const [rechazando, setRechazando] = useState(null);
+  const [aprobando, setAprobando] = useState(null);
+  const [cuentaDesembolsoId, setCuentaDesembolsoId] = useState('');
+  const [aprobarError, setAprobarError] = useState('');
   const [motivo, setMotivo] = useState('');
   const [motivoError, setMotivoError] = useState('');
 
@@ -50,9 +54,24 @@ const RendicionesGastoPanel = ({ hideCreate = false, branchId = 'TODAS' }) => {
   const safePage = Math.min(currentPage, totalPages);
   const pagedFilas = filas.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
-  const aprobar = (r) => {
+  const cuentasDesembolso = aprobando ? getCuentasDisponibles(aprobando.sucursal_id, 'PEN') : [];
+
+  const abrirAprobacion = (r) => {
     if (!canAprobar) return;
-    aprobarRechazarRendicion(r.id, 'APROBADO', '', user?.name || 'Administrador');
+    setAprobando(r);
+    setCuentaDesembolsoId('');
+    setAprobarError('');
+  };
+
+  const confirmarAprobacion = () => {
+    if (!canAprobar || !aprobando) return;
+    if (cuentasDesembolso.length > 0 && !cuentaDesembolsoId) { setAprobarError('Selecciona la cuenta de la que se desembolsa el gasto.'); return; }
+    try {
+      aprobarRechazarRendicion(aprobando.id, 'APROBADO', '', user?.name || 'Administrador', { cuentaFinancieraId: cuentaDesembolsoId || null });
+      setAprobando(null);
+    } catch (err) {
+      setAprobarError(err.message);
+    }
   };
 
   const confirmarRechazo = () => {
@@ -118,7 +137,7 @@ const RendicionesGastoPanel = ({ hideCreate = false, branchId = 'TODAS' }) => {
                   <td className={`${td} text-right`}>
                     {r.estado === 'PENDIENTE_APROBACION' && (
                       <div className="flex gap-2 justify-end">
-                        <Btn size="sm" disabled={!canAprobar} onClick={() => aprobar(r)}
+                        <Btn size="sm" disabled={!canAprobar} onClick={() => abrirAprobacion(r)}
                           title={canAprobar ? '' : 'Requiere rol MASTER o ADMINISTRADOR'}>Aprobar</Btn>
                         <Btn size="sm" variant="danger" disabled={!canAprobar}
                           onClick={() => { setRechazando(r); setMotivo(''); setMotivoError(''); }}
@@ -133,37 +152,44 @@ const RendicionesGastoPanel = ({ hideCreate = false, branchId = 'TODAS' }) => {
         )}
 
         {/* Barra de Paginación a 25 registros */}
-        {filas.length > 0 && (
-          <div className={`flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-t ${ds.divider} ${ds.cardBg}`}>
-            <span className={`text-xs font-semibold ${ds.muted}`}>
-              Mostrando {(safePage - 1) * PAGE_SIZE + 1} - {Math.min(safePage * PAGE_SIZE, filas.length)} de {filas.length} rendiciones
-            </span>
-            <div className="flex items-center gap-2">
-              <Btn
-                variant="secondary"
-                size="sm"
-                disabled={safePage <= 1}
-                onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
-              >
-                Anterior
-              </Btn>
-              <span className={`text-xs font-bold px-3 py-1.5 rounded-xl border ${ds.cardFlat} ${ds.text}`}>
-                Página {safePage} de {totalPages}
-              </span>
-              <Btn
-                variant="secondary"
-                size="sm"
-                disabled={safePage >= totalPages}
-                onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
-              >
-                Siguiente
-              </Btn>
-            </div>
-          </div>
-        )}
+        <PaginationBar
+          currentPage={safePage}
+          totalItems={filas.length}
+          pageSize={PAGE_SIZE}
+          onPageChange={setCurrentPage}
+          itemLabel="rendiciones"
+        />
       </Card>
 
       {showModal && <GastoRendicionModal onClose={() => setShowModal(false)} />}
+
+      {aprobando && (
+        <div className={`fixed inset-0 ${ds.overlayBg} backdrop-blur-sm flex items-center justify-center z-50 p-4`}>
+          <Card variant="raised" className="w-full max-w-md flex flex-col gap-4">
+            <div>
+              <h3 className={`font-bold text-lg ${ds.text}`}>Aprobar rendición</h3>
+              <p className={`text-sm ${ds.muted}`}>{aprobando.concepto} · {formatPEN(aprobando.monto)}</p>
+            </div>
+            {aprobarError && <p className="text-sm text-red-400 bg-red-500/10 border border-red-500/25 rounded-xl px-4 py-2">{aprobarError}</p>}
+            {cuentasDesembolso.length > 0 ? (
+              <div className="flex flex-col gap-1">
+                <label className={`text-xs font-semibold uppercase tracking-wider ${ds.muted}`}>Cuenta de desembolso (descuenta saldo)</label>
+                <select value={cuentaDesembolsoId} onChange={(e) => { setCuentaDesembolsoId(e.target.value); setAprobarError(''); }} className={selectCls(ds)}>
+                  <option value="">Selecciona una cuenta…</option>
+                  {cuentasDesembolso.map((c) => <option key={c.id} value={c.id}>{cuentaOptionLabel(c)}</option>)}
+                </select>
+                <p className={`text-xs ${ds.muted}`}>Se registrará un EGRESO en el Kardex de Tesorería por {formatPEN(aprobando.monto)}.</p>
+              </div>
+            ) : (
+              <p className="text-xs text-amber-500">No hay cuentas financieras activas en esta sucursal: se aprobará sin descontar saldo.</p>
+            )}
+            <div className="flex gap-3">
+              <Btn variant="secondary" fullWidth onClick={() => setAprobando(null)}>Cancelar</Btn>
+              <Btn fullWidth onClick={confirmarAprobacion}>Aprobar</Btn>
+            </div>
+          </Card>
+        </div>
+      )}
 
       {rechazando && (
         <div className={`fixed inset-0 ${ds.overlayBg} backdrop-blur-sm flex items-center justify-center z-50 p-4`}>

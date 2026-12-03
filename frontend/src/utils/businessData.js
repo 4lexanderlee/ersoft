@@ -4,8 +4,13 @@ export const readStored = (key, fallback = []) => {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
 };
 export const getBranches = () => readStored('ersoft_sucursales', [
-  { id: '1', nombre: 'Sede Principal' }, { id: '2', nombre: 'Sede Norte' }, { id: '3', nombre: 'Sede Sur' },
-]);
+  { id: '1', nombre: 'Sede Principal', limiteCajasSimultaneas: 2 },
+  { id: '2', nombre: 'Sede Norte', limiteCajasSimultaneas: 1 },
+  { id: '3', nombre: 'Sede Sur', limiteCajasSimultaneas: 1 },
+]).map(b => ({
+  ...b,
+  limiteCajasSimultaneas: Math.max(1, parseInt(b.limiteCajasSimultaneas, 10) || (b.id === '1' ? 2 : 1)),
+}));
 export const inBranch = (record, branchId) => branchId === null || (
   branchId !== undefined && branchId !== '' && String(record.sucursal_id ?? record.sucursalId) === String(branchId)
 );

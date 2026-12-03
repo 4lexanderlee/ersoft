@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../context/AuthContext';
@@ -25,6 +25,7 @@ const DEFAULT_ROLES_PERMISOS = {
     cuentas_por_pagar_crear: { ver: true, crear: true, editar: true, eliminar: true },
     desbloquear_terminal_caja: { ver: true, crear: true, editar: true, eliminar: true },
     reprogramar_calendario: { ver: true, crear: true, editar: true, eliminar: true },
+    cuentas_financieras: { ver: true, crear: true, transferir: true, conciliar: true },
   },
   Administrador: {
     ventas: { ver: true, crear: true, editar: true, eliminar: true },
@@ -42,6 +43,7 @@ const DEFAULT_ROLES_PERMISOS = {
     cuentas_por_pagar_crear: { ver: true, crear: true, editar: false, eliminar: false },
     desbloquear_terminal_caja: { ver: false, crear: false, editar: false, eliminar: false },
     reprogramar_calendario: { ver: true, crear: true, editar: true, eliminar: false },
+    cuentas_financieras: { ver: true, crear: true, transferir: true, conciliar: true },
   },
   Vendedor: {
     ventas: { ver: true, crear: true, editar: false, eliminar: false },
@@ -59,6 +61,7 @@ const DEFAULT_ROLES_PERMISOS = {
     cuentas_por_pagar_crear: { ver: false, crear: false, editar: false, eliminar: false },
     desbloquear_terminal_caja: { ver: false, crear: false, editar: false, eliminar: false },
     reprogramar_calendario: { ver: true, crear: true, editar: true, eliminar: false },
+    cuentas_financieras: { ver: false, crear: false, transferir: false, conciliar: false },
   },
   Cajero: {
     ventas: { ver: true, crear: true, editar: false, eliminar: false },
@@ -76,6 +79,7 @@ const DEFAULT_ROLES_PERMISOS = {
     cuentas_por_pagar_crear: { ver: false, crear: false, editar: false, eliminar: false },
     desbloquear_terminal_caja: { ver: false, crear: false, editar: false, eliminar: false },
     reprogramar_calendario: { ver: true, crear: true, editar: true, eliminar: false },
+    cuentas_financieras: { ver: false, crear: false, transferir: false, conciliar: false },
   },
   Almacenero: {
     ventas: { ver: false, crear: false, editar: false, eliminar: false },
@@ -93,6 +97,7 @@ const DEFAULT_ROLES_PERMISOS = {
     cuentas_por_pagar_crear: { ver: false, crear: false, editar: false, eliminar: false },
     desbloquear_terminal_caja: { ver: false, crear: false, editar: false, eliminar: false },
     reprogramar_calendario: { ver: false, crear: false, editar: false, eliminar: false },
+    cuentas_financieras: { ver: false, crear: false, transferir: false, conciliar: false },
   },
 };
 
@@ -112,6 +117,7 @@ const MODULE_LABELS = {
   cuentas_por_pagar_crear: 'Crear Cuentas por Pagar (CxP)',
   desbloquear_terminal_caja: 'Desbloquear Terminal de Caja',
   reprogramar_calendario: 'Reprogramar Calendario',
+  cuentas_financieras: 'Tesorería: Cuentas y Bancos (Liquidez)',
 };
 
 const PERMISSION_LABELS = {
@@ -119,7 +125,15 @@ const PERMISSION_LABELS = {
   crear: 'Crear / Registrar',
   editar: 'Editar / Modificar',
   eliminar: 'Anular / Eliminar',
+  transferir: 'Transferir fondos',
+  conciliar: 'Conciliar movimientos',
 };
+
+const BASE_PERMISSION_KEYS = ['ver', 'crear', 'editar', 'eliminar'];
+const MODULE_PERMISSION_KEYS = {
+  cuentas_financieras: ['ver', 'crear', 'transferir', 'conciliar'],
+};
+const permissionKeysFor = (moduleKey) => MODULE_PERMISSION_KEYS[moduleKey] || BASE_PERMISSION_KEYS;
 
 const PasswordModal = ({ onConfirm, onCancel, theme, ds }) => {
   const [pwd, setPwd]     = useState('');
@@ -173,15 +187,16 @@ const CreateRoleModal = ({ isOpen, onClose, onCreate, existingRoles, theme, ds }
   const [perms, setPerms] = useState(() => {
     const initial = {};
     Object.keys(MODULE_LABELS).forEach(moduleKey => {
-      initial[moduleKey] = { ver: false, crear: false, editar: false, eliminar: false };
+      initial[moduleKey] = { ver: false, crear: false, editar: false, eliminar: false, transferir: false, conciliar: false };
     });
     return initial;
   });
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    if (copyFrom && copyFrom !== 'none') {
-      const source = existingRoles[copyFrom];
+  const handleCopyChange = (value) => {
+    setCopyFrom(value);
+    if (value && value !== 'none') {
+      const source = existingRoles[value];
       if (source) {
         const copied = {};
         Object.keys(MODULE_LABELS).forEach(moduleKey => {
@@ -189,14 +204,14 @@ const CreateRoleModal = ({ isOpen, onClose, onCreate, existingRoles, theme, ds }
         });
         setPerms(copied);
       }
-    } else if (copyFrom === 'none') {
+    } else if (value === 'none') {
       const reset = {};
       Object.keys(MODULE_LABELS).forEach(moduleKey => {
-        reset[moduleKey] = { ver: false, crear: false, editar: false, eliminar: false };
+        reset[moduleKey] = { ver: false, crear: false, editar: false, eliminar: false, transferir: false, conciliar: false };
       });
       setPerms(reset);
     }
-  }, [copyFrom, existingRoles]);
+  };
 
   const handleLocalToggle = (moduleKey, permKey) => {
     setPerms(prev => ({
@@ -265,7 +280,7 @@ const CreateRoleModal = ({ isOpen, onClose, onCreate, existingRoles, theme, ds }
               <label className="text-xs font-semibold text-gray-400 uppercase">Copiar Permisos de (Opcional)</label>
               <select
                 value={copyFrom}
-                onChange={e => setCopyFrom(e.target.value)}
+                onChange={e => handleCopyChange(e.target.value)}
                 className={`w-full px-4 py-2.5 border rounded-xl focus:outline-none focus:ring-2 focus:ring-yellow-500 text-sm ${ds.inputCls}`}
               >
                 <option value="none">Ninguno (Vacío)</option>
@@ -286,7 +301,7 @@ const CreateRoleModal = ({ isOpen, onClose, onCreate, existingRoles, theme, ds }
                     <span className="text-[9px] font-mono text-gray-400">{moduleKey}</span>
                   </div>
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-                    {Object.keys(PERMISSION_LABELS).map(permKey => {
+                    {permissionKeysFor(moduleKey).map(permKey => {
                       const isChecked = perms[moduleKey][permKey];
                       return (
                         <label key={permKey} className="flex items-center gap-1.5 text-[11px] cursor-pointer select-none">
@@ -340,7 +355,7 @@ const RolesPer = () => {
       merged[role] = {};
       Object.keys(MODULE_LABELS).forEach(mk => {
         merged[role][mk] = {
-          ver: false, crear: false, editar: false, eliminar: false,
+          ver: false, crear: false, editar: false, eliminar: false, transferir: false, conciliar: false,
           ...(defaultPerms[mk] || {}),
           ...(savedPerms[mk] || {})
         };
@@ -362,10 +377,13 @@ const RolesPer = () => {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [pendingAction, setPendingAction] = useState(null); // { type: 'save' } | { type: 'create', name, perms } | { type: 'delete', name }
 
-  useEffect(() => {
+  // Re-sincroniza el borrador cuando cambian los permisos guardados (patrón de estado derivado).
+  const [prevRolesPermisos, setPrevRolesPermisos] = useState(rolesPermisos);
+  if (prevRolesPermisos !== rolesPermisos) {
+    setPrevRolesPermisos(rolesPermisos);
     setTempPermisos(rolesPermisos);
     setHasChanges(false);
-  }, [rolesPermisos]);
+  }
 
   const handleToggle = (moduleKey, permKey) => {
     // Only Master can edit the Administrador and Master roles
@@ -560,7 +578,7 @@ const RolesPer = () => {
                   </div>
 
                   <div className="grid grid-cols-2 md:flex items-center gap-4 md:gap-6">
-                    {Object.keys(PERMISSION_LABELS).map(permKey => {
+                    {permissionKeysFor(moduleKey).map(permKey => {
                       const isChecked = tempPermisos[selectedRole]?.[moduleKey]?.[permKey] ?? false;
                       const isDisabled = isAdminLocked;
 

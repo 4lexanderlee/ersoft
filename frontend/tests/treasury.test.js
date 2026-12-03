@@ -2,6 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { accountStatus, totalBalance } from '../src/components/rendiciones/rendicionesUtils.js';
 import { RBAC_MATRIX } from '../src/data/rbacMatrix.js';
+import { calculateProfitLoss } from '../src/utils/profitLossCalculations.js';
+import {
+  buildSeedLedger, createAccount, updateAccount, applyMovement, applyTransfer, toggleConciliacion,
+  calcularLiquidez, totalesPendientes, cuentaAtiendeSucursal, calcularEfectivoDepositable,
+  esMovimientoNoOperativo, round2,
+} from '../src/utils/treasuryLedger.js';
 
 const base = { id: 1, tipo: 'POR_COBRAR', cliente_proveedor_nombre: 'Cliente', comprobante_referencia: 'NV01-1', concepto: 'Venta', sucursal_id: '1', monto_total: 100, monto_pagado: 0, saldo_pendiente: 100, moneda: 'PEN', fecha_emision: '2026-01-01', fecha_vencimiento: '2026-12-31', estado: 'PENDIENTE', abonos: [] };
 test('estado de cuenta respeta saldo, pagos, vencimiento y anulación', () => {
@@ -20,4 +26,201 @@ test('cajero solo opera CxC; almacenero no accede a Tesorería', () => {
   for (const module of ['tesoreria_cxp', 'tesoreria_gastos', 'tesoreria_balance']) assert.equal(RBAC_MATRIX.CAJERO.permissions[module].VER, false);
   assert.equal(RBAC_MATRIX.ALMACENERO.permissions.rendiciones_cxc_cxp.VER, false);
   for (const role of ['MASTER', 'ADMINISTRADOR']) for (const module of ['tesoreria_cxc', 'tesoreria_cxp', 'tesoreria_gastos', 'tesoreria_balance']) assert.equal(RBAC_MATRIX[role].permissions[module].EDITAR, true);
+});
+
+/* ═══ Libro Mayor de Liquidez (Cuentas Financieras + Kardex de Tesorería) ═══ */
+const CTX = { usuario_id: 1, usuario_nombre: 'Tester', now: '2026-11-10T10:00:00.000Z' };
+const emptyLedger = () => ({ cuentas: [], movimientos: [] });
+const nuevaCuenta = (state, data) => createAccount(state, { tipo_cuenta: 'EFECTIVO', sucursal_id: '1', ...data }, CTX);
+const pnlInput = {
+  filters: { preset: 'ANIO_ACTUAL', startDate: '2026-01-01', endDate: '2026-12-31', sucursalId: 'TODAS', excluirIgv: false },
+  ventas: [{ id: 'B001-000100', tipo: 'Boleta', fecha: '2026-11-02', estado: 'Activo', sucursalId: '1', condicion_pago: 'CONTADO', total: 1180, discountAmt: 0,
+    items: [{ id: 1, nombre: 'Prenda A', precio: 118, costo: 50, qty: 10, _type: 'Producto' }] }],
+  cuentasCobrarPagar: [], rendicionesGastos: [], balancesIniciales: [], productos: [],
+  branches: [{ id: '1', nombre: 'Sede Principal' }], includeSeedSales: false,
+};
+const pnlSinFecha = (input) => { const { fechaGeneracion, ...rest } = calculateProfitLoss(input); void fechaGeneracion; return rest; };
+
+test('crear cuenta con saldo inicial registra APERTURA y no afecta el P&L', () => {
+  const antes = pnlSinFecha(pnlInput);
+  const { state, cuenta, movimiento } = nuevaCuenta(emptyLedger(), { nombre: 'Caja Fuerte', saldo_inicial: 1500 });
+  assert.equal(cuenta.saldo_actual, 1500);
+  assert.equal(movimiento.tipo, 'APERTURA');
+  assert.equal(movimiento.saldo_anterior, 0);
+  assert.equal(movimiento.saldo_posterior, 1500);
+  assert.equal(state.movimientos.length, 1);
+  assert.equal(esMovimientoNoOperativo(movimiento), true);
+  // El P&L no consume el libro de tesorería: pasar movimientos extra no cambia ingresos ni gastos.
+  const despues = pnlSinFecha({ ...pnlInput, movimientosTesoreria: state.movimientos, cuentasFinancieras: state.cuentas });
+  assert.deepEqual(despues, antes);
+  // Cuenta sin saldo inicial no genera movimiento.
+  assert.equal(nuevaCuenta(emptyLedger(), { nombre: 'Vacía', saldo_inicial: 0 }).movimiento, null);
+});
+
+test('validaciones de cuenta: nombre, sucursal o corporativa, saldo negativo y duplicados', () => {
+  assert.throws(() => createAccount(emptyLedger(), { nombre: ' ', tipo_cuenta: 'BANCO', sucursal_id: '1' }), /nombre/);
+  assert.throws(() => createAccount(emptyLedger(), { nombre: 'X', tipo_cuenta: 'BANCO' }), /sucursal/);
+  assert.throws(() => createAccount(emptyLedger(), { nombre: 'X', tipo_cuenta: 'BANCO', sucursal_id: '1', saldo_inicial: -5 }), /negativo/);
+  assert.throws(() => createAccount(emptyLedger(), { nombre: 'X', tipo_cuenta: 'CHEQUERA', sucursal_id: '1' }), /Tipo/);
+  const { state } = nuevaCuenta(emptyLedger(), { nombre: 'Caja' });
+  assert.throws(() => nuevaCuenta(state, { nombre: 'caja' }), /Ya existe/);
+  const corp = createAccount(emptyLedger(), { nombre: 'BCP', tipo_cuenta: 'BANCO', es_corporativa: true, sucursal_id: '2' }, CTX).cuenta;
+  assert.equal(corp.sucursal_id, null);
+});
+
+test('abono CxC incrementa saldo; pago CxP y rendición aprobada lo descuentan', () => {
+  let { state } = nuevaCuenta(emptyLedger(), { nombre: 'Caja', saldo_inicial: 1000 });
+  const id = state.cuentas[0].id;
+  const abono = applyMovement(state, { cuenta_id: id, tipo: 'INGRESO', monto: 300, origen_modulo: 'CXC', referencia_documento: 'F001-000045' }, CTX);
+  assert.equal(abono.movimiento.saldo_anterior, 1000);
+  assert.equal(abono.movimiento.saldo_posterior, 1300);
+  assert.equal(abono.movimiento.estado_conciliacion, 'POR_CONCILIAR');
+  const pago = applyMovement(abono.state, { cuenta_id: id, tipo: 'EGRESO', monto: 500, origen_modulo: 'CXP', referencia_documento: 'F002-0008921' }, CTX);
+  assert.equal(pago.movimiento.saldo_posterior, 800);
+  const rendicion = applyMovement(pago.state, { cuenta_id: id, tipo: 'EGRESO', monto: 350, origen_modulo: 'RENDICION', referencia_documento: 'F005-0012' }, CTX);
+  state = rendicion.state;
+  assert.equal(state.cuentas[0].saldo_actual, 450);
+  assert.equal(state.movimientos.length, 4);
+  // Encadenamiento correcto de saldos en el Kardex y ids únicos.
+  state.movimientos.slice(1).forEach((m, i) => assert.equal(m.saldo_anterior, state.movimientos[i].saldo_posterior));
+  assert.equal(new Set(state.movimientos.map((m) => m.id)).size, 4);
+});
+
+test('transferencia interna es atómica, suma cero y no impacta el P&L', () => {
+  const antes = pnlSinFecha(pnlInput);
+  let { state } = nuevaCuenta(emptyLedger(), { nombre: 'Caja Sede 1', saldo_inicial: 2000 });
+  state = createAccount(state, { nombre: 'BCP', tipo_cuenta: 'BANCO', es_corporativa: true, saldo_inicial: 500 }, CTX).state;
+  const [origen, destino] = state.cuentas;
+  const total = (st) => round2(st.cuentas.reduce((s, c) => s + c.saldo_actual, 0));
+  const totalAntes = total(state);
+
+  const res = applyTransfer(state, { cuenta_origen_id: origen.id, cuenta_destino_id: destino.id, monto: 750.5, concepto: 'Depósito al banco' }, CTX);
+  assert.equal(res.salida.tipo, 'TRANSFERENCIA_SALIDA');
+  assert.equal(res.entrada.tipo, 'TRANSFERENCIA_ENTRADA');
+  assert.equal(res.salida.transferencia_ref_id, res.entrada.transferencia_ref_id);
+  assert.equal(res.salida.transferencia_ref_id, res.transferencia_ref_id);
+  assert.equal(res.state.cuentas[0].saldo_actual, 1249.5);
+  assert.equal(res.state.cuentas[1].saldo_actual, 1250.5);
+  assert.equal(total(res.state), totalAntes); // suma cero global
+  assert.equal(esMovimientoNoOperativo(res.salida) && esMovimientoNoOperativo(res.entrada), true);
+  assert.deepEqual(pnlSinFecha({ ...pnlInput, movimientosTesoreria: res.state.movimientos }), antes);
+  // Una segunda transferencia genera un nuevo identificador de enlace.
+  const res2 = applyTransfer(res.state, { cuenta_origen_id: destino.id, cuenta_destino_id: origen.id, monto: 50 }, CTX);
+  assert.notEqual(res2.transferencia_ref_id, res.transferencia_ref_id);
+  // La liquidez total corporativa no cambia por transferir entre cuentas propias.
+  assert.equal(calcularLiquidez(res.state.cuentas, null).total, calcularLiquidez(state.cuentas, null).total);
+});
+
+test('bloquea saldo insuficiente, mismo origen/destino, moneda distinta y cuentas inactivas sin mutar el estado', () => {
+  let { state } = nuevaCuenta(emptyLedger(), { nombre: 'Caja', saldo_inicial: 100 });
+  state = nuevaCuenta(state, { nombre: 'Caja 2', saldo_inicial: 0 }).state;
+  state = nuevaCuenta(state, { nombre: 'Dólares', moneda: 'USD', saldo_inicial: 50 }).state;
+  const [a, b, usd] = state.cuentas;
+  const snapshot = JSON.stringify(state);
+
+  assert.throws(() => applyMovement(state, { cuenta_id: a.id, tipo: 'EGRESO', monto: 100.01, origen_modulo: 'CXP' }, CTX), /Saldo insuficiente/);
+  assert.throws(() => applyTransfer(state, { cuenta_origen_id: a.id, cuenta_destino_id: b.id, monto: 500 }, CTX), /Saldo insuficiente/);
+  assert.throws(() => applyTransfer(state, { cuenta_origen_id: a.id, cuenta_destino_id: a.id, monto: 10 }, CTX), /distintas/);
+  assert.throws(() => applyTransfer(state, { cuenta_origen_id: a.id, cuenta_destino_id: usd.id, monto: 10 }, CTX), /misma moneda/);
+  assert.throws(() => applyMovement(state, { cuenta_id: a.id, tipo: 'INGRESO', monto: 0, origen_modulo: 'CXC' }, CTX), /mayor a 0/);
+  assert.equal(JSON.stringify(state), snapshot, 'el estado original es inmutable ante errores');
+
+  // Con sobregiro permitido el egreso sí procede.
+  const conSobregiro = nuevaCuenta(emptyLedger(), { nombre: 'Línea', tipo_cuenta: 'BANCO', saldo_inicial: 10, permite_sobregiro: true }).state;
+  const r = applyMovement(conSobregiro, { cuenta_id: conSobregiro.cuentas[0].id, tipo: 'EGRESO', monto: 60, origen_modulo: 'CXP' }, CTX);
+  assert.equal(r.state.cuentas[0].saldo_actual, -50);
+
+  // Cuenta inactiva: no recibe movimientos; no se desactiva con saldo.
+  assert.throws(() => updateAccount(state, a.id, { activa: false }), /saldo/);
+  const vacia = updateAccount(state, b.id, { activa: false }).state;
+  assert.throws(() => applyMovement(vacia, { cuenta_id: b.id, tipo: 'INGRESO', monto: 5, origen_modulo: 'CXC' }, CTX), /inactiva/);
+});
+
+test('conciliación alterna POR_CONCILIAR <-> CONCILIADO sin alterar montos ni saldos', () => {
+  const { state } = nuevaCuenta(emptyLedger(), { nombre: 'Caja', saldo_inicial: 100 });
+  const movId = state.movimientos[0].id;
+  const una = toggleConciliacion(state, movId);
+  assert.equal(una.movimiento.estado_conciliacion, 'CONCILIADO');
+  assert.equal(una.previo.estado_conciliacion, 'POR_CONCILIAR');
+  const dos = toggleConciliacion(una.state, movId);
+  assert.equal(dos.movimiento.estado_conciliacion, 'POR_CONCILIAR');
+  const { estado_conciliacion: ignorado, ...resto } = una.movimiento;
+  void ignorado;
+  const { estado_conciliacion: ignorado2, ...restoOriginal } = state.movimientos[0];
+  void ignorado2;
+  assert.deepEqual(resto, restoOriginal);
+  assert.equal(una.state.cuentas[0].saldo_actual, 100);
+  assert.equal(state.movimientos[0].estado_conciliacion, 'POR_CONCILIAR');
+  assert.throws(() => toggleConciliacion(state, 'MT-999999'), /no existe/);
+});
+
+test('liquidez total y proyectada por sucursal incluyen corporativas solo en la vista global', () => {
+  const seed = buildSeedLedger([
+    { tipo: 'CAPITAL_CAJA', monto: 1500, sucursal_id: '1' },
+    { tipo: 'CAPITAL_BANCO', monto: 25000, sucursal_id: '1' },
+    { tipo: 'CAPITAL_CAJA', monto: 800, sucursal_id: '2' },
+  ]);
+  // Seed coherente con el Balance Inicial: cada saldo proviene de una APERTURA.
+  const aperturas = seed.movimientos.filter((m) => m.tipo === 'APERTURA');
+  assert.equal(round2(aperturas.reduce((s, m) => s + m.monto, 0)), 27300);
+  assert.equal(round2(seed.cuentas.reduce((s, c) => s + c.saldo_actual, 0)), 27300);
+  assert.ok(seed.cuentas.some((c) => c.es_corporativa && c.tipo_cuenta === 'BANCO' && c.saldo_actual === 25000));
+
+  const cuentas = seed.cuentas;
+  const global = calcularLiquidez(cuentas, null, { cxc: 3100, cxp: 3300 });
+  assert.equal(global.total, 27300);
+  assert.equal(global.efectivo, 2300);
+  assert.equal(global.bancos, 25000);
+  assert.equal(global.proyectada, 27100);
+  const sede1 = calcularLiquidez(cuentas, '1');
+  assert.equal(sede1.total, 1500);
+  assert.equal(calcularLiquidez(cuentas, '1', { incluirCorporativas: true }).total, 26500);
+  assert.equal(calcularLiquidez(cuentas, '2').efectivo, 800);
+
+  const pendientes = totalesPendientes([
+    { tipo: 'POR_COBRAR', estado: 'PENDIENTE', saldo_pendiente: 300, sucursal_id: '1' },
+    { tipo: 'POR_COBRAR', estado: 'PAGADO', saldo_pendiente: 0, sucursal_id: '1' },
+    { tipo: 'POR_PAGAR', estado: 'PARCIAL', saldo_pendiente: 120.5, sucursal_id: '2' },
+  ], null);
+  assert.deepEqual(pendientes, { cxc: 300, cxp: 120.5 });
+  assert.deepEqual(totalesPendientes([{ tipo: 'POR_COBRAR', estado: 'PENDIENTE', saldo_pendiente: 5, sucursal_id: '2' }], '1'), { cxc: 0, cxp: 0 });
+
+  // Las cuentas inactivas o en USD no suman a la liquidez en PEN.
+  const mixto = [...cuentas, { ...cuentas[0], id: 'CF-X1', moneda: 'USD', saldo_actual: 999 }, { ...cuentas[0], id: 'CF-X2', activa: false, saldo_actual: 999 }];
+  assert.equal(calcularLiquidez(mixto, null).total, 27300);
+});
+
+test('alcance de cuentas y depósito de cierre de caja sin duplicar cobros ya acreditados', () => {
+  const { state } = nuevaCuenta(emptyLedger(), { nombre: 'Caja', saldo_inicial: 0 });
+  const corp = createAccount(state, { nombre: 'BCP', tipo_cuenta: 'BANCO', es_corporativa: true }, CTX).cuenta;
+  const sede = state.cuentas[0];
+  assert.equal(cuentaAtiendeSucursal(sede, '1', false), true);
+  assert.equal(cuentaAtiendeSucursal(sede, '2', true), false);
+  assert.equal(cuentaAtiendeSucursal(corp, '1', false), false);
+  assert.equal(cuentaAtiendeSucursal(corp, '1', true), true);
+  assert.equal(cuentaAtiendeSucursal({ ...sede, activa: false }, '1', true), false);
+
+  // Turno: fondo 100, físico 1000, abono CxC en efectivo de 200 ya acreditado y pago CxP de 50 ya descontado.
+  const movimientos = [
+    { origen_modulo: 'CXC', tipo: 'INGRESO', monto: 200, caja_sesion_id: 'CAJA-1' },
+    { origen_modulo: 'CXP', tipo: 'EGRESO', monto: 50, caja_sesion_id: 'CAJA-1' },
+    { origen_modulo: 'CXC', tipo: 'INGRESO', monto: 999, caja_sesion_id: 'CAJA-2' },
+  ];
+  assert.equal(calcularEfectivoDepositable({ montoFisico: 1000, montoApertura: 100, movimientos, cajaSesionId: 'CAJA-1' }), 750);
+  assert.equal(calcularEfectivoDepositable({ montoFisico: 50, montoApertura: 100, movimientos: [], cajaSesionId: 'CAJA-1' }), 0);
+});
+
+test('RBAC cuentas_financieras: MASTER global, ADMINISTRADOR su sede, CAJERO y ALMACENERO sin gestión', () => {
+  const p = (rol) => RBAC_MATRIX[rol].permissions.cuentas_financieras;
+  for (const action of ['VER', 'CREAR', 'TRANSFERIR', 'CONCILIAR']) {
+    assert.equal(p('MASTER')[action], true);
+    assert.equal(p('ADMINISTRADOR')[action], true);
+    assert.equal(p('CAJERO')[action], false);
+    assert.equal(p('ALMACENERO')[action], false);
+  }
+  assert.equal(RBAC_MATRIX.MASTER.scope, 'GLOBAL');
+  assert.equal(RBAC_MATRIX.ADMINISTRADOR.scope, 'SUCURSAL');
+  assert.equal(p('MASTER').EDITAR, false);
+  // El cajero cobra cuotas CxC (selecciona cuenta de su sede) sin acceso a editar o conciliar cuentas.
+  assert.equal(RBAC_MATRIX.CAJERO.permissions.tesoreria_cxc.EDITAR, true);
 });

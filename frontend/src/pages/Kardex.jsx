@@ -10,6 +10,7 @@ import PageHeader from '../components/ui/PageHeader';
 import Btn from '../components/ui/Btn';
 import Card from '../components/ui/Card';
 import Badge from '../components/ui/Badge';
+import PaginationBar from '../components/ui/PaginationBar';
 import {
   FaClipboardList,
   FaFileExcel,
@@ -160,10 +161,16 @@ const Kardex = () => {
   }, [kardexMovimientos, ledgerSearch, ledgerTipoMov, ledgerFilterAlmacen, ledgerFilterLote]);
 
   // Paginated Ledger Movements (25 per page)
+  const totalLedgerPages = Math.max(1, Math.ceil(filteredLedgerMovimientos.length / PAGE_SIZE));
+  const safeLedgerPage = Math.min(Math.max(1, ledgerPage), totalLedgerPages);
   const paginatedLedger = useMemo(() => {
-    const start = (ledgerPage - 1) * PAGE_SIZE;
+    const start = (safeLedgerPage - 1) * PAGE_SIZE;
     return filteredLedgerMovimientos.slice(start, start + PAGE_SIZE);
-  }, [filteredLedgerMovimientos, ledgerPage]);
+  }, [filteredLedgerMovimientos, safeLedgerPage]);
+
+  useEffect(() => {
+    setLedgerPage(1);
+  }, [ledgerSearch, ledgerTipoMov, ledgerFilterAlmacen, ledgerFilterLote]);
 
   // Snapshot Report Data
   const reportData = useMemo(() => {
@@ -192,10 +199,25 @@ const Kardex = () => {
   const totalValorizacionSnapshot = reportData.reduce((acc, item) => acc + item.valorizacion, 0);
 
   // Paginated Snapshot Products (25 per page)
+  const totalSnapshotPages = Math.max(1, Math.ceil(reportData.length / PAGE_SIZE));
+  const safeSnapshotPage = Math.min(Math.max(1, snapshotPage), totalSnapshotPages);
   const paginatedSnapshot = useMemo(() => {
-    const start = (snapshotPage - 1) * PAGE_SIZE;
+    const start = (safeSnapshotPage - 1) * PAGE_SIZE;
     return reportData.slice(start, start + PAGE_SIZE);
-  }, [reportData, snapshotPage]);
+  }, [reportData, safeSnapshotPage]);
+
+  // Paginated Historial Reports (25 per page)
+  const [historialPage, setHistorialPage] = useState(1);
+  const totalHistorialPages = Math.max(1, Math.ceil(kardexHistorial.length / PAGE_SIZE));
+  const safeHistorialPage = Math.min(Math.max(1, historialPage), totalHistorialPages);
+  const paginatedHistorial = useMemo(() => {
+    const start = (safeHistorialPage - 1) * PAGE_SIZE;
+    return kardexHistorial.slice(start, start + PAGE_SIZE);
+  }, [kardexHistorial, safeHistorialPage]);
+
+  useEffect(() => {
+    setSnapshotPage(1);
+  }, [filterSucursal, filterAlmacen, filterLote]);
 
   // ── Excel Export Handlers ──────────────────────────────────────
   const handleExportLedgerExcel = () => {
@@ -649,36 +671,14 @@ const Kardex = () => {
                   </table>
                 </div>
 
-                {/* Strict 25-record pagination */}
-                <div className={`flex items-center justify-between px-5 py-3 border-t ${ds.divider} flex-wrap gap-2`}>
-                  <span className={`text-xs ${ds.muted}`}>
-                    Mostrando <strong className={ds.text}>
-                      {filteredLedgerMovimientos.length === 0 ? 0 : (ledgerPage - 1) * PAGE_SIZE + 1}-
-                      {Math.min(ledgerPage * PAGE_SIZE, filteredLedgerMovimientos.length)}
-                    </strong> de <strong className={ds.text}>{filteredLedgerMovimientos.length}</strong> movimientos
-                  </span>
-                  {Math.ceil(filteredLedgerMovimientos.length / PAGE_SIZE) > 1 && (
-                    <div className="flex items-center gap-1.5">
-                      <Btn
-                        variant="secondary"
-                        size="sm"
-                        disabled={ledgerPage === 1}
-                        onClick={() => setLedgerPage(ledgerPage - 1)}
-                      >
-                        ‹ Anterior
-                      </Btn>
-                      <span className="text-xs font-bold px-2">{ledgerPage} / {Math.ceil(filteredLedgerMovimientos.length / PAGE_SIZE)}</span>
-                      <Btn
-                        variant="secondary"
-                        size="sm"
-                        disabled={ledgerPage >= Math.ceil(filteredLedgerMovimientos.length / PAGE_SIZE)}
-                        onClick={() => setLedgerPage(ledgerPage + 1)}
-                      >
-                        Siguiente ›
-                      </Btn>
-                    </div>
-                  )}
-                </div>
+                {/* Barra de Paginación idéntica a Tesorería */}
+                <PaginationBar
+                  currentPage={safeLedgerPage}
+                  totalItems={filteredLedgerMovimientos.length}
+                  pageSize={PAGE_SIZE}
+                  onPageChange={setLedgerPage}
+                  itemLabel="movimientos"
+                />
               </div>
             </>
           )}
@@ -816,92 +816,82 @@ const Kardex = () => {
                   </table>
                 </div>
 
-                {/* 25-record pagination */}
-                <div className={`flex items-center justify-between px-5 py-3 border-t ${ds.divider} flex-wrap gap-2`}>
-                  <span className={`text-xs ${ds.muted}`}>
-                    Mostrando <strong className={ds.text}>
-                      {reportData.length === 0 ? 0 : (snapshotPage - 1) * PAGE_SIZE + 1}-
-                      {Math.min(snapshotPage * PAGE_SIZE, reportData.length)}
-                    </strong> de <strong className={ds.text}>{reportData.length}</strong> productos
-                  </span>
-                  {Math.ceil(reportData.length / PAGE_SIZE) > 1 && (
-                    <div className="flex items-center gap-1.5">
-                      <Btn
-                        variant="secondary"
-                        size="sm"
-                        disabled={snapshotPage === 1}
-                        onClick={() => setSnapshotPage(snapshotPage - 1)}
-                      >
-                        ‹ Anterior
-                      </Btn>
-                      <span className="text-xs font-bold px-2">{snapshotPage} / {Math.ceil(reportData.length / PAGE_SIZE)}</span>
-                      <Btn
-                        variant="secondary"
-                        size="sm"
-                        disabled={snapshotPage >= Math.ceil(reportData.length / PAGE_SIZE)}
-                        onClick={() => setSnapshotPage(snapshotPage + 1)}
-                      >
-                        Siguiente ›
-                      </Btn>
-                    </div>
-                  )}
-                </div>
+                {/* Barra de Paginación idéntica a Tesorería */}
+                <PaginationBar
+                  currentPage={safeSnapshotPage}
+                  totalItems={reportData.length}
+                  pageSize={PAGE_SIZE}
+                  onPageChange={setSnapshotPage}
+                  itemLabel="productos"
+                />
               </div>
             </>
           )}
 
           {/* ══════════ TAB 3: HISTORIAL DE REPORTES GUARDADOS ══════════ */}
           {activeTab === 'historial' && (
-            <div className="grid gap-3">
+            <div className="flex flex-col gap-3">
               {kardexHistorial.length === 0 ? (
                 <div className={`p-10 rounded-2xl border text-center ${ds.cardFlat}`}>
                   <FaHistory className="mx-auto text-4xl text-gray-300 mb-3" />
                   <p className={ds.muted}>No hay reportes de Kardex guardados en el historial.</p>
                 </div>
               ) : (
-                kardexHistorial.map(report => (
-                  <div
-                    key={report.id}
-                    className={`p-4 rounded-2xl border ${ds.cardBg} shadow-sm flex items-center justify-between gap-4 transition-all hover:border-yellow-500/50`}
-                  >
-                    <div className="flex flex-col gap-1">
-                      <h4 className={`font-bold text-base ${ds.text}`}>{report.titulo}</h4>
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-500">
-                        <span>🗓️ {report.fecha}</span>
-                        <span>👤 {report.usuarioResponsable}</span>
-                        <span>🔍 {report.filtros}</span>
-                      </div>
-                      <div className="text-indigo-500 font-bold mt-0.5 text-xs">
-                        Total Valorizado: S/. {fmt.format(report.totalValorizacion)}
-                      </div>
-                    </div>
+                <>
+                  <div className="grid gap-3">
+                    {paginatedHistorial.map(report => (
+                      <div
+                        key={report.id}
+                        className={`p-4 rounded-2xl border ${ds.cardBg} shadow-sm flex items-center justify-between gap-4 transition-all hover:border-yellow-500/50`}
+                      >
+                        <div className="flex flex-col gap-1">
+                          <h4 className={`font-bold text-base ${ds.text}`}>{report.titulo}</h4>
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-500">
+                            <span>🗓️ {report.fecha}</span>
+                            <span>👤 {report.usuarioResponsable}</span>
+                            <span>🔍 {report.filtros}</span>
+                          </div>
+                          <div className="text-indigo-500 font-bold mt-0.5 text-xs">
+                            Total Valorizado: S/. {fmt.format(report.totalValorizacion)}
+                          </div>
+                        </div>
 
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={() => handleEditClick(report)}
-                        className={`p-2 rounded-xl border transition-colors ${
-                          theme === 'dark' ? 'border-gray-700 hover:bg-gray-700 text-gray-300' : 'border-gray-300 hover:bg-gray-100 text-gray-600'
-                        }`}
-                        title="Editar Reporte"
-                      >
-                        <FaPencilAlt size={12} />
-                      </button>
-                      <button
-                        onClick={() => setViewingReport(report)}
-                        className="px-3 py-1.5 rounded-xl bg-blue-500/10 hover:bg-blue-500/20 text-blue-500 font-bold text-xs transition-colors flex items-center gap-1.5"
-                      >
-                        <FaEye size={12} /> Ver
-                      </button>
-                      <button
-                        onClick={() => handleDeleteReport(report.id)}
-                        className="p-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-500 transition-colors"
-                        title="Eliminar"
-                      >
-                        <FaTrash size={12} />
-                      </button>
-                    </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => handleEditClick(report)}
+                            className={`p-2 rounded-xl border transition-colors ${
+                              theme === 'dark' ? 'border-gray-700 hover:bg-gray-700 text-gray-300' : 'border-gray-300 hover:bg-gray-100 text-gray-600'
+                            }`}
+                            title="Editar Reporte"
+                          >
+                            <FaPencilAlt size={12} />
+                          </button>
+                          <button
+                            onClick={() => setViewingReport(report)}
+                            className="px-3 py-1.5 rounded-xl bg-blue-500/10 hover:bg-blue-500/20 text-blue-500 font-bold text-xs transition-colors flex items-center gap-1.5"
+                          >
+                            <FaEye size={12} /> Ver
+                          </button>
+                          <button
+                            onClick={() => handleDeleteReport(report.id)}
+                            className="p-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-500 transition-colors"
+                            title="Eliminar"
+                          >
+                            <FaTrash size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                ))
+
+                  <PaginationBar
+                    currentPage={safeHistorialPage}
+                    totalItems={kardexHistorial.length}
+                    pageSize={PAGE_SIZE}
+                    onPageChange={setHistorialPage}
+                    itemLabel="reportes"
+                  />
+                </>
               )}
             </div>
           )}

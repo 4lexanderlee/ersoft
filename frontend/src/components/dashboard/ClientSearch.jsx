@@ -36,7 +36,7 @@ const ClientSearch = ({ onSearch, onAddClick }) => {
   const iconClass = theme === 'dark' ? 'text-white hover:bg-gray-700' : 'text-gray-500 hover:bg-gray-100';
 
   return (
-    <div className="flex gap-2 w-full max-w-2xl relative">
+    <div className="flex gap-2 w-full relative">
       <div className="relative">
         <button
           onClick={toggleDropdown}

@@ -12,7 +12,7 @@ import Input from '../../components/ui/Input';
 import PageHeader from '../../components/ui/PageHeader';
 import EmptyState from '../../components/ui/EmptyState';
 
-const MODULES = ['VENTAS', 'CAJA', 'INVENTARIO', 'KARDEX', 'TBF', 'RENDICIONES', 'CRM', 'EMPRESA'];
+const MODULES = ['VENTAS', 'CAJA', 'INVENTARIO', 'KARDEX', 'TBF', 'RENDICIONES', 'FINANZAS', 'TESORERIA', 'CRM', 'EMPRESA'];
 const ACTION_COLORS = {
   ANULAR: 'red', ELIMINAR: 'red', EDITAR: 'amber',
   CREAR: 'green', APROBAR: 'green', TRANSPASAR: 'blue',

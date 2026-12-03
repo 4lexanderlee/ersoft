@@ -26,9 +26,19 @@ import {
   resolvePosAccessState,
   allowsDecimals,
   getUnitLabel,
+  getNubefactUnitCode,
   hasProductVariants,
   normalizeQty,
   calcExactSubtotal,
+  calcCartTotals,
+  normalizeBillingMode,
+  resolveNubefactClientDocType,
+  resolveInitialSunatStatus,
+  formatDateToNubefact,
+  nubefactDateToIso,
+  addDaysIso,
+  generateVentaAlCredito,
+  NUBEFACT_TIPO_COMPROBANTE,
   ADELANTO_PAYMENT_METHODS,
   ADELANTO_METHOD_TO_KEY,
   TOP_DEMAND_LIMIT,
@@ -47,8 +57,107 @@ import { getVariantLabel, getProductAttributeDefs } from '../utils/variantUtils'
 /* ─────────────────────────────────────────────────────────────────
    HELPERS
 ───────────────────────────────────────────────────────────────── */
-const DOC_TYPES = ['DNI', 'CE', 'RUC'];
+const DOC_TYPES = ['DNI', 'CE', 'RUC', '-'];
+const DOC_TYPE_LABELS = { DNI: 'DNI', CE: 'CE', RUC: 'RUC', '-': 'Varios (-)' };
 const SALE_TYPES = ['Ticket', 'Boleta', 'Factura', 'Cotizar'];
+
+const computeCartPromotionsDiscount = (cart = [], sucursalId = '1', appliedCodes = []) => {
+  try {
+    const saved = localStorage.getItem('ersoft_promociones');
+    const promos = saved ? JSON.parse(saved) : [
+      { id: '1', nombre: 'PRUEBA DEF', tipo: 'coupon', valorTipo: '%', valor: 50, codigo: 'PRUEBA2', sucursales: 'global', estado: 'Activo', aplicaA: 'catalogo', vigenciaDesde: '2026-04-20', vigenciaHasta: '2026-07-27' },
+      { id: '2', nombre: 'PRUEBA 10', tipo: 'coupon', valorTipo: '%', valor: 40, codigo: 'INV2026', sucursales: 'global', estado: 'Activo', aplicaA: 'catalogo', vigenciaDesde: '2026-04-29', vigenciaHasta: '2026-08-30' },
+      { id: '3', nombre: '40% TODO', tipo: 'product', valorTipo: '%', valor: 40, sucursales: 'global', estado: 'Activo', aplicaA: 'catalogo', vigenciaDesde: '2026-04-20', vigenciaHasta: '2026-07-23' },
+      { id: '4', nombre: '30% TODO', tipo: 'product', valorTipo: '%', valor: 30, sucursales: 'global', estado: 'Activo', aplicaA: 'categoria', aplicaId: 'Bebidas', vigenciaDesde: '2026-04-20', vigenciaHasta: '2026-07-22' },
+      { id: '5', nombre: '3x2', tipo: 'qty', valorTipo: 'PEN', valor: 0, sucursales: 'global', estado: 'Activo', aplicaA: 'catalogo', qtyX: 3, qtyY: 2, qtyTipo: 'gratis', vigenciaDesde: '2026-04-18', vigenciaHasta: '2026-07-29' },
+      { id: '6', nombre: 'CLIENTES VIP', tipo: 'coupon', valorTipo: '%', valor: 15, codigo: 'VIP2026', sucursales: 'global', estado: 'Activo', aplicaA: 'catalogo', vigenciaDesde: '2026-04-20', vigenciaHasta: '2026-08-30' },
+    ];
+
+    const d = new Date();
+    const todayStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const activePromos = promos.filter(p => {
+      if (p.estado !== 'Activo') return false;
+      const branchMatches = p.sucursales === 'global'
+        || (Array.isArray(p.sucursales) && p.sucursales.includes(sucursalId));
+      if (!branchMatches) return false;
+      if (p.vigenciaDesde && todayStr < p.vigenciaDesde) return false;
+      if (p.vigenciaHasta && todayStr > p.vigenciaHasta) return false;
+      return true;
+    });
+
+    const subtotal = cart.reduce((s, { item, qty }) => s + calcExactSubtotal(qty, item.precio), 0);
+    let totalItemDiscounts = 0;
+
+    cart.forEach(({ item, qty }) => {
+      const itemSubtotal = calcExactSubtotal(qty, item.precio);
+      const matchingPromos = activePromos.filter(p => {
+        if (p.tipo === 'product' || p.tipo === 'qty') return true;
+        if (p.tipo === 'coupon') return appliedCodes.includes(p.codigo.trim().toUpperCase());
+        return false;
+      }).filter(p => {
+        if (p.aplicaA === 'catalogo') return true;
+        if (p.aplicaA === 'categoria') {
+          const itemCats = Array.isArray(item.categorias) ? item.categorias : (item.categoria ? [item.categoria] : []);
+          return itemCats.includes(p.aplicaId);
+        }
+        if (p.aplicaA === 'producto') {
+          return String(item.parentProductId ?? item.id) === String(p.aplicaId);
+        }
+        return false;
+      });
+
+      const appliedCoupon = matchingPromos.find(p => p.tipo === 'coupon');
+      const promoToApply = appliedCoupon || matchingPromos[0];
+      let itemDiscount = 0;
+      if (promoToApply) {
+        if (promoToApply.tipo === 'qty') {
+          const qX = parseInt(promoToApply.qtyX, 10) || 1;
+          const qY = parseInt(promoToApply.qtyY, 10) || 0;
+          if (qty >= qX) {
+            const groups = Math.floor(qty / qX);
+            const promoQty = groups * (qX - qY);
+            if (promoToApply.qtyTipo === 'gratis') {
+              itemDiscount = promoQty * (parseFloat(item.precio) || 0);
+            } else if (promoToApply.qtyTipo === 'descuento') {
+              const pct = parseFloat(promoToApply.qtyDescuento) || 0;
+              itemDiscount = promoQty * (parseFloat(item.precio) || 0) * (pct / 100);
+            }
+          }
+        } else if (promoToApply.valorTipo === '%') {
+          itemDiscount = (parseFloat(item.precio) || 0) * (parseFloat(promoToApply.valor) / 100) * qty;
+        } else {
+          itemDiscount = parseFloat(promoToApply.valor) * qty;
+        }
+      }
+      totalItemDiscounts += Math.min(itemSubtotal, itemDiscount);
+    });
+
+    const subtotalAfterItems = subtotal - totalItemDiscounts;
+    const orderPromos = activePromos.filter(p => {
+      if (p.tipo === 'order') return true;
+      if (p.tipo === 'coupon') return p.aplicaA === 'pedido' && appliedCodes.includes(p.codigo.trim().toUpperCase());
+      return false;
+    });
+    const orderPromoToApply = orderPromos.find(p => subtotalAfterItems >= (parseFloat(p.minCompra) || 0));
+    let orderDiscount = 0;
+    if (orderPromoToApply) {
+      if (orderPromoToApply.valorTipo === '%') {
+        orderDiscount = subtotalAfterItems * (parseFloat(orderPromoToApply.valor) / 100);
+      } else {
+        orderDiscount = parseFloat(orderPromoToApply.valor);
+      }
+    }
+
+    const totalDiscountAmt = Number(Math.min(subtotal, Math.max(0, totalItemDiscounts + orderDiscount)).toFixed(2));
+    return {
+      activePromos,
+      rate: subtotal > 0 ? totalDiscountAmt / subtotal : 0,
+      amt: totalDiscountAmt,
+    };
+  } catch {
+    return { activePromos: [], rate: 0, amt: 0 };
+  }
+};
 
 /* ─────────────────────────────────────────────────────────────────
    MODAL SELECTOR RÁPIDO DE VARIANTES DINÁMICAS (Cualquier Atributo)
@@ -273,9 +382,10 @@ const VariantSelectorModal = ({ product, cart, onAddVariant, onClose }) => {
 /* ─────────────────────────────────────────────────────────────────
    STEP 1 – Product selection + cart
 ───────────────────────────────────────────────────────────────── */
-const StepProductos = ({ cart, setCart, onNext, theme, pageBg, sucursalId, onSucursalChange, crmPreloadInfo }) => {
+const StepProductos = ({ cart, setCart, onNext, theme, pageBg, sucursalId, onSucursalChange, crmPreloadInfo, appliedCodes = [] }) => {
   const ds = useDS();
   const { isGlobalScope } = usePermission();
+  const { empresa } = useEmpresa();
   const navigate = useNavigate();
   const { productos, servicios, categorias, arbolCategorias = [], lotes, almacenes, refreshData } = useInventario();
 
@@ -292,7 +402,6 @@ const StepProductos = ({ cart, setCart, onNext, theme, pageBg, sucursalId, onSuc
   const [showCatMenu, setShowCatMenu] = useState(false);
   const [showLoteMenu, setShowLoteMenu] = useState(false);
   const [showAlmacenMenu, setShowAlmacenMenu] = useState(false);
-  const [showCart, setShowCart] = useState(() => cart.length > 0);
   const [rawInputs, setRawInputs] = useState({});
   const [variantModalProduct, setVariantModalProduct] = useState(null);
 
@@ -404,7 +513,9 @@ const StepProductos = ({ cart, setCart, onNext, theme, pageBg, sucursalId, onSuc
   const getLineKey = (line) => line.cartKey || String(line.item.id);
 
   const cartCount = cart.reduce((s, i) => s + (allowsDecimals(i.item) ? 1 : Number(i.qty || 0)), 0);
-  const cartTotal = Number(cart.reduce((s, i) => s + calcExactSubtotal(i.qty, i.item.precio), 0).toFixed(2));
+  const igvRate = Number(empresa?.igv) || 18;
+  const { amt: liveDiscountAmt } = computeCartPromotionsDiscount(cart, sucursalId, appliedCodes);
+  const cartBreakdown = calcCartTotals(cart, liveDiscountAmt, igvRate);
 
   const getQty = (key) => cart.find(c => getLineKey(c) === String(key))?.qty || 0;
   const getParentCartQty = (parentId) => cart
@@ -463,7 +574,6 @@ const StepProductos = ({ cart, setCart, onNext, theme, pageBg, sucursalId, onSuc
     };
 
     setQtyByKey(variantCartItem, nextQty, key);
-    setShowCart(true);
   };
 
   const removeFromCart = (key) => {
@@ -729,21 +839,13 @@ const StepProductos = ({ cart, setCart, onNext, theme, pageBg, sucursalId, onSuc
               </div>
             )}
 
-            {/* Cart icon */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setShowCart(!showCart)}
-                aria-label="Abrir carrito de ventas"
-                className={`p-2.5 rounded-full border ${inputCls} hover:border-yellow-500 transition-colors`}
-              >
-                <FaShoppingCart size={18} />
-              </button>
-              {cartCount > 0 && (
-                <span className="absolute -top-1.5 -right-1.5 min-w-5 h-5 px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center">
-                  {cartCount}
-                </span>
-              )}
+            {/* Indicador en vivo del carrito (panel fijo siempre visible) */}
+            <div
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-full border text-xs font-bold ${ds.cardBg} ${ds.text}`}
+              title="El panel lateral del carrito se mantiene siempre visible"
+            >
+              <FaShoppingCart size={14} className="text-yellow-500" />
+              <span>{cartCount}</span>
             </div>
           </div>
 
@@ -823,7 +925,6 @@ const StepProductos = ({ cart, setCart, onNext, theme, pageBg, sucursalId, onSuc
                             } else if (isDecItem) {
                               if (getQty(item.id) === 0 && maxQty > 0) {
                                 setQtyByKey(item, Math.min(1, maxQty));
-                                setShowCart(true);
                               }
                             } else {
                               setQtyByKey(item, getQty(item.id) + 1);
@@ -974,161 +1075,185 @@ const StepProductos = ({ cart, setCart, onNext, theme, pageBg, sucursalId, onSuc
           </div>
         </div>
 
-        {/* Cart Side Panel */}
-        <div className={`transition-all duration-300 flex flex-col overflow-hidden border-l
-          ${showCart ? 'w-80' : 'w-0'}
-          ${theme === 'dark' ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'}`}>
-          {showCart && (
-            <>
-              <div className={`flex items-center justify-between px-5 py-4 border-b ${theme === 'dark' ? 'border-gray-700' : 'border-gray-200'}`}>
-                <h2 className={`font-bold italic text-base ${theme === 'dark' ? 'text-white' : 'text-gray-900'}`}>Carrito de Ventas</h2>
-                <button type="button" onClick={() => setShowCart(false)} className="text-gray-400 hover:text-red-400"><FaTimes /></button>
-              </div>
-              {/* Cart items with inline decimal/unit editing */}
-              <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
-                {cart.length === 0 ? (
-                  <p className={`text-sm text-center py-8 ${theme === 'dark' ? 'text-gray-500' : 'text-gray-400'}`}>El carrito está vacío</p>
-                ) : (
-                  cart.map((line) => {
-                    const { item, qty } = line;
-                    const key = getLineKey(line);
-                    const isDec = allowsDecimals(item);
-                    const unitLbl = getUnitLabel(item);
-                    const lineSubtotal = calcExactSubtotal(qty, item.precio);
-                    const maxQty = getMaxQty(item);
+        {/* Cart Side Panel — Permanentemente visible y reactivo en tiempo real */}
+        <aside
+          aria-label="Panel del Carrito de Ventas"
+          className={`w-80 lg:w-88 shrink-0 flex flex-col overflow-hidden border-l ${ds.cardBg}`}
+        >
+          <div className={`flex items-center justify-between px-5 py-4 border-b shrink-0 ${ds.divider}`}>
+            <div className="flex items-center gap-2">
+              <FaShoppingCart className="text-yellow-500" size={15} />
+              <h2 className={`font-bold italic text-base ${ds.text}`}>Carrito de Ventas</h2>
+            </div>
+            <Badge color={cart.length > 0 ? 'amber' : 'gray'} size="sm">
+              {cart.length} {cart.length === 1 ? 'línea' : 'líneas'}
+            </Badge>
+          </div>
 
-                    return (
-                      <div
-                        key={key}
-                        className={`flex flex-col gap-2 px-3 py-3 rounded-xl border ${theme === 'dark' ? 'border-gray-700 bg-gray-700/50' : 'border-gray-200 bg-gray-50'}`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex-1 min-w-0">
-                            <p className={`text-xs font-bold uppercase leading-tight ${theme === 'dark' ? 'text-gray-100' : 'text-gray-800'}`}>
-                              {item.nombreBase || item.nombre}
-                            </p>
-                            {item.varianteId && (
-                              <div className="mt-1">
-                                <Badge color="indigo" size="sm">
-                                  {item.varianteDesc || (item.varianteTalla ? `Talla ${item.varianteTalla} · ${item.varianteColor}` : 'Variante')}
-                                </Badge>
-                              </div>
-                            )}
-                            <p className={`text-[11px] mt-0.5 ${theme === 'dark' ? 'text-gray-400' : 'text-gray-500'}`}>
-                              S/. {parseFloat(item.precio || 0).toFixed(2)} / {unitLbl}
-                            </p>
+          {/* Cart items with inline decimal/unit editing */}
+          <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
+            {cart.length === 0 ? (
+              <div className="flex flex-col items-center justify-center h-full py-10 text-center gap-2">
+                <div className={`w-12 h-12 rounded-2xl border flex items-center justify-center ${ds.cardFlat} ${ds.muted}`}>
+                  <FaShoppingCart size={20} />
+                </div>
+                <p className={`text-sm font-semibold ${ds.text}`}>El carrito está vacío</p>
+                <p className={`text-xs max-w-[200px] ${ds.muted}`}>
+                  Selecciona productos o servicios del catálogo para calcular el comprobante en tiempo real.
+                </p>
+              </div>
+            ) : (
+              cart.map((line) => {
+                const { item, qty } = line;
+                const key = getLineKey(line);
+                const isDec = allowsDecimals(item);
+                const unitLbl = getUnitLabel(item);
+                const lineSubtotal = calcExactSubtotal(qty, item.precio);
+                const maxQty = getMaxQty(item);
+
+                return (
+                  <div
+                    key={key}
+                    className={`flex flex-col gap-2 px-3 py-3 rounded-xl border ${ds.cardFlat}`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex-1 min-w-0">
+                        <p className={`text-xs font-bold uppercase leading-tight ${ds.text}`}>
+                          {item.nombreBase || item.nombre}
+                        </p>
+                        {item.varianteId && (
+                          <div className="mt-1">
+                            <Badge color="indigo" size="sm">
+                              {item.varianteDesc || (item.varianteTalla ? `Talla ${item.varianteTalla} · ${item.varianteColor}` : 'Variante')}
+                            </Badge>
                           </div>
+                        )}
+                        <p className={`text-[11px] mt-0.5 ${ds.muted}`}>
+                          S/. {parseFloat(item.precio || 0).toFixed(2)} / {unitLbl}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removeFromCart(key)}
+                        aria-label={`Quitar ${item.nombre}`}
+                        className="text-red-400 hover:text-red-500 transition-colors shrink-0 p-1"
+                      >
+                        <FaTrash size={12} />
+                      </button>
+                    </div>
+
+                    {/* Interactive quantity editor inside Cart (supports decimals e.g. 0.750 kg / 2.5 m) */}
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      {isDec ? (
+                        <div className={`flex items-center gap-1 px-2.5 py-1 border rounded-full w-36 ${ds.inputCls}`}>
+                          <input
+                            type="number"
+                            aria-label={`Cantidad en carrito ${item.nombre}`}
+                            value={getDisplayQty(key)}
+                            onChange={e => handleQtyInputChange(item, e.target.value, key)}
+                            onBlur={() => handleQtyInputBlur(item, key)}
+                            min="0.001"
+                            max={maxQty}
+                            step="0.001"
+                            className="w-full bg-transparent outline-none text-xs text-center font-semibold"
+                          />
+                          <span className={`text-[11px] font-bold shrink-0 ${ds.muted}`}>{unitLbl}</span>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => removeFromCart(key)}
-                            aria-label={`Quitar ${item.nombre}`}
-                            className="text-red-400 hover:text-red-500 transition-colors shrink-0 p-1"
+                            onClick={() => setQtyByKey(item, qty - 1, key)}
+                            className={`w-6 h-6 rounded-full border flex items-center justify-center text-xs transition-colors ${
+                              ds.isDark ? 'border-gray-600 text-gray-300 hover:bg-gray-700' : 'border-gray-300 text-gray-700 hover:bg-gray-200'
+                            }`}
                           >
-                            <FaTrash size={12} />
+                            <FaMinus size={8} />
+                          </button>
+                          <input
+                            type="number"
+                            aria-label={`Cantidad en carrito ${item.nombre}`}
+                            value={getDisplayQty(key)}
+                            onChange={e => handleQtyInputChange(item, e.target.value, key)}
+                            onBlur={() => handleQtyInputBlur(item, key)}
+                            min={1}
+                            max={maxQty}
+                            step={1}
+                            className={`w-12 text-center text-xs py-0.5 border rounded-full outline-none font-semibold ${ds.inputCls}`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setQtyByKey(item, qty + 1, key)}
+                            disabled={item._type === 'Producto' && qty >= maxQty}
+                            className={`w-6 h-6 rounded-full border flex items-center justify-center text-xs disabled:opacity-30 transition-colors ${
+                              ds.isDark ? 'border-gray-600 text-gray-300 hover:bg-gray-700' : 'border-gray-300 text-gray-700 hover:bg-gray-200'
+                            }`}
+                          >
+                            <FaPlus size={8} />
                           </button>
                         </div>
+                      )}
+                      <span className={`text-xs font-extrabold ${ds.isDark ? 'text-yellow-400' : 'text-gray-900'}`}>
+                        S/. {lineSubtotal.toFixed(2)}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
 
-                        {/* Interactive quantity editor inside Cart (supports decimals e.g. 0.750 kg / 2.5 m) */}
-                        <div className="flex items-center justify-between gap-2 pt-1">
-                          {isDec ? (
-                            <div className={`flex items-center gap-1 px-2.5 py-1 border rounded-full w-36 ${inputCls}`}>
-                              <input
-                                type="number"
-                                aria-label={`Cantidad en carrito ${item.nombre}`}
-                                value={getDisplayQty(key)}
-                                onChange={e => handleQtyInputChange(item, e.target.value, key)}
-                                onBlur={() => handleQtyInputBlur(item, key)}
-                                min="0.001"
-                                max={maxQty}
-                                step="0.001"
-                                className="w-full bg-transparent outline-none text-xs text-center font-semibold"
-                              />
-                              <span className="text-[11px] text-gray-400 font-bold shrink-0">{unitLbl}</span>
-                            </div>
-                          ) : (
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => setQtyByKey(item, qty - 1, key)}
-                                className={`w-6 h-6 rounded-full border flex items-center justify-center text-xs ${
-                                  theme === 'dark' ? 'border-gray-600 text-gray-300 hover:bg-gray-700' : 'border-gray-300 text-gray-700 hover:bg-gray-200'
-                                }`}
-                              >
-                                <FaMinus size={8} />
-                              </button>
-                              <input
-                                type="number"
-                                aria-label={`Cantidad en carrito ${item.nombre}`}
-                                value={getDisplayQty(key)}
-                                onChange={e => handleQtyInputChange(item, e.target.value, key)}
-                                onBlur={() => handleQtyInputBlur(item, key)}
-                                min={1}
-                                max={maxQty}
-                                step={1}
-                                className={`w-12 text-center text-xs py-0.5 border rounded-full outline-none font-semibold ${inputCls}`}
-                              />
-                              <button
-                                type="button"
-                                onClick={() => setQtyByKey(item, qty + 1, key)}
-                                disabled={item._type === 'Producto' && qty >= maxQty}
-                                className={`w-6 h-6 rounded-full border flex items-center justify-center text-xs disabled:opacity-30 ${
-                                  theme === 'dark' ? 'border-gray-600 text-gray-300 hover:bg-gray-700' : 'border-gray-300 text-gray-700 hover:bg-gray-200'
-                                }`}
-                              >
-                                <FaPlus size={8} />
-                              </button>
-                            </div>
-                          )}
-                          <span className={`text-xs font-extrabold ${theme === 'dark' ? 'text-yellow-400' : 'text-gray-900'}`}>
-                            S/. {lineSubtotal.toFixed(2)}
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-              {/* Cart footer */}
-              <div className={`border-t px-4 py-4 space-y-3 ${theme === 'dark' ? 'border-gray-700' : 'border-gray-200'}`}>
-                <div className="flex items-center justify-between">
-                  <span className={`text-sm font-bold uppercase ${theme === 'dark' ? 'text-gray-300' : 'text-gray-700'}`}>SUBTOTAL</span>
-                  <span className={`text-sm font-bold ${theme === 'dark' ? 'text-white' : 'text-gray-900'}`}>S/. {cartTotal.toFixed(2)}</span>
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={clearCart}
-                    className={`flex-1 py-2.5 rounded-full border font-bold text-sm transition-colors
-                      ${theme === 'dark' ? 'border-gray-600 text-gray-300 hover:bg-gray-700' : 'border-gray-400 text-gray-700 hover:bg-gray-100'}`}
-                  >
-                    VACIAR CARRITO
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setShowCart(false); onNext(); }}
-                    disabled={cart.length === 0}
-                    className="flex-1 py-2.5 rounded-full bg-gray-800 hover:bg-yellow-500 hover:text-black text-white font-bold text-sm disabled:opacity-40 transition-colors duration-300 cursor-pointer"
-                  >
-                    SIGUIENTE
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
-        </div>
+          {/* Cart footer — Desglose SUNAT en tiempo real */}
+          <div className={`border-t px-4 py-4 space-y-2 shrink-0 ${ds.divider}`}>
+            <div className="flex items-center justify-between text-xs">
+              <span className={`font-semibold uppercase ${ds.muted}`}>Subtotal (sin IGV)</span>
+              <span className={`font-semibold ${ds.text}`}>S/. {cartBreakdown.subtotalSinIgv.toFixed(2)}</span>
+            </div>
+            <div className="flex items-center justify-between text-xs">
+              <span className={`font-semibold uppercase ${ds.muted}`}>IGV ({cartBreakdown.igvRate}%)</span>
+              <span className={`font-semibold ${ds.text}`}>S/. {cartBreakdown.igvMonto.toFixed(2)}</span>
+            </div>
+            <div className="flex items-center justify-between text-xs">
+              <span className={`font-semibold uppercase ${cartBreakdown.descuentos > 0 ? 'text-emerald-500' : ds.muted}`}>
+                Descuentos
+              </span>
+              <span className={`font-semibold ${cartBreakdown.descuentos > 0 ? 'text-emerald-500' : ds.muted}`}>
+                −S/. {cartBreakdown.descuentos.toFixed(2)}
+              </span>
+            </div>
+            <div className={`flex items-center justify-between pt-2 border-t border-dashed ${ds.divider}`}>
+              <span className={`text-sm font-extrabold uppercase ${ds.text}`}>Total</span>
+              <span className={`text-base font-extrabold ${ds.isDark ? 'text-yellow-400' : 'text-gray-900'}`}>
+                S/. {cartBreakdown.total.toFixed(2)}
+              </span>
+            </div>
+
+            <div className="flex gap-2 pt-2">
+              <Btn
+                type="button"
+                variant="secondary"
+                size="sm"
+                fullWidth
+                disabled={cart.length === 0}
+                onClick={clearCart}
+              >
+                VACIAR
+              </Btn>
+              <Btn
+                type="button"
+                variant="primary"
+                size="sm"
+                fullWidth
+                disabled={cart.length === 0}
+                onClick={onNext}
+                className="hover:!bg-yellow-500 hover:!text-black font-bold"
+              >
+                SIGUIENTE
+              </Btn>
+            </div>
+          </div>
+        </aside>
       </div>
-
-      {/* SIGUIENTE button (floating, bottom right) */}
-      {!showCart && (
-        <button
-          type="button"
-          onClick={onNext}
-          disabled={cart.length === 0}
-          className="fixed bottom-8 right-8 flex items-center gap-3 px-7 py-3 bg-gray-700 hover:bg-yellow-500 hover:text-black disabled:opacity-40 text-white font-bold rounded-full shadow-2xl transition-all duration-300 cursor-pointer hover:scale-105 z-40"
-        >
-          SIGUIENTE <FaArrowLeft className="rotate-180" />
-        </button>
-      )}
 
       {/* Modal Selector Rápido de Variantes (Talla / Color) */}
       {variantModalProduct && (
@@ -1146,12 +1271,24 @@ const StepProductos = ({ cart, setCart, onNext, theme, pageBg, sucursalId, onSuc
 /* ─────────────────────────────────────────────────────────────────
    STEP 2 – Client data + order description
 ───────────────────────────────────────────────────────────────── */
-const StepCliente = ({ cart, onBack, onNext, theme, pageBg, preloadedClient, sucursalId }) => {
+const StepCliente = ({
+  cart,
+  onBack,
+  onNext,
+  theme,
+  pageBg,
+  preloadedClient,
+  sucursalId,
+  appliedCodes: externalCodes,
+  setAppliedCodes: setExternalCodes,
+}) => {
   const ds = useDS();
   const { can } = usePermission();
   const { addOportunidad, addSeguimiento } = useCRM();
   const [condicionPago, setCondicionPago] = useState('CONTADO');
-  const [fechaVencimiento, setFechaVencimiento] = useState('');
+  const [fechaVencimiento, setFechaVencimiento] = useState(() => addDaysIso(todayLima(), 30));
+  const [numCuotas, setNumCuotas] = useState(1);
+  const [cuotasCredito, setCuotasCredito] = useState([]);
   const [usarAdelanto, setUsarAdelanto] = useState(false);
   const [adelantoMonto, setAdelantoMonto] = useState('');
   const [adelantoMetodo, setAdelantoMetodo] = useState('Efectivo');
@@ -1167,7 +1304,9 @@ const StepCliente = ({ cart, onBack, onNext, theme, pageBg, preloadedClient, suc
   const [clientErrors, setClientErrors] = useState({});
   const [saleType, setSaleType] = useState('Ticket');
   const [discountCode, setDiscountCode] = useState('');
-  const [appliedCodes, setAppliedCodes] = useState([]);
+  const [localCodes, setLocalCodes] = useState([]);
+  const appliedCodes = externalCodes ?? localCodes;
+  const setAppliedCodes = setExternalCodes ?? setLocalCodes;
   const [discountMsg, setDiscountMsg] = useState('');
   const [addClientMsg, setAddClientMsg] = useState('');
 
@@ -1191,144 +1330,96 @@ const StepCliente = ({ cart, onBack, onNext, theme, pageBg, preloadedClient, suc
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const subtotal = cart.reduce((s, { item, qty }) => s + calcExactSubtotal(qty, item.precio), 0);
-
-  const getActivePromotions = () => {
-    try {
-      const saved = localStorage.getItem('ersoft_promociones');
-      const promos = saved ? JSON.parse(saved) : [
-        { id: '1', nombre: 'PRUEBA DEF', tipo: 'coupon', valorTipo: '%', valor: 50, codigo: 'PRUEBA2', sucursales: 'global', estado: 'Activo', aplicaA: 'catalogo', vigenciaDesde: '2026-04-20', vigenciaHasta: '2026-07-27' },
-        { id: '2', nombre: 'PRUEBA 10', tipo: 'coupon', valorTipo: '%', valor: 40, codigo: 'INV2026', sucursales: 'global', estado: 'Activo', aplicaA: 'catalogo', vigenciaDesde: '2026-04-29', vigenciaHasta: '2026-08-30' },
-        { id: '3', nombre: '40% TODO', tipo: 'product', valorTipo: '%', valor: 40, sucursales: 'global', estado: 'Activo', aplicaA: 'catalogo', vigenciaDesde: '2026-04-20', vigenciaHasta: '2026-07-23' },
-        { id: '4', nombre: '30% TODO', tipo: 'product', valorTipo: '%', valor: 30, sucursales: 'global', estado: 'Activo', aplicaA: 'categoria', aplicaId: 'Bebidas', vigenciaDesde: '2026-04-20', vigenciaHasta: '2026-07-22' },
-        { id: '5', nombre: '3x2', tipo: 'qty', valorTipo: 'PEN', valor: 0, sucursales: 'global', estado: 'Activo', aplicaA: 'catalogo', qtyX: 3, qtyY: 2, qtyTipo: 'gratis', vigenciaDesde: '2026-04-18', vigenciaHasta: '2026-07-29' },
-        { id: '6', nombre: 'CLIENTES VIP', tipo: 'coupon', valorTipo: '%', valor: 15, codigo: 'VIP2026', sucursales: 'global', estado: 'Activo', aplicaA: 'catalogo', vigenciaDesde: '2026-04-20', vigenciaHasta: '2026-08-30' },
-      ];
-
-      const getLocalDateString = () => {
-        const d = new Date();
-        const year = d.getFullYear();
-        const month = String(d.getMonth() + 1).padStart(2, '0');
-        const day = String(d.getDate()).padStart(2, '0');
-        return `${year}-${month}-${day}`;
-      };
-      const todayStr = getLocalDateString();
-      const userSucursalId = sucursalId;
-
-      return promos.filter(p => {
-        if (p.estado !== 'Activo') return false;
-        const branchMatches = p.sucursales === 'global' || 
-          (Array.isArray(p.sucursales) && p.sucursales.includes(userSucursalId));
-        if (!branchMatches) return false;
-        if (p.vigenciaDesde && todayStr < p.vigenciaDesde) return false;
-        if (p.vigenciaHasta && todayStr > p.vigenciaHasta) return false;
-        return true;
-      });
-    } catch (e) {
-      console.error('Error loading promotions in Ventas:', e);
-      return [];
-    }
-  };
-
-  const calcDiscount = () => {
-    const activePromos = getActivePromotions();
-    
-    // 1. Calculate item-level discounts
-    let totalItemDiscounts = 0;
-    cart.forEach(({ item, qty }) => {
-      const itemSubtotal = calcExactSubtotal(qty, item.precio);
-
-      // Find all matching standard or qty promos for this item
-      const matchingPromos = activePromos.filter(p => {
-        if (p.tipo === 'product' || p.tipo === 'qty') return true;
-        if (p.tipo === 'coupon') {
-          return appliedCodes.includes(p.codigo.trim().toUpperCase());
-        }
-        return false;
-      }).filter(p => {
-        if (p.aplicaA === 'catalogo') return true;
-        if (p.aplicaA === 'categoria') {
-          const itemCats = Array.isArray(item.categorias) ? item.categorias : (item.categoria ? [item.categoria] : []);
-          return itemCats.includes(p.aplicaId);
-        }
-        if (p.aplicaA === 'producto') {
-          return String(item.parentProductId ?? item.id) === String(p.aplicaId);
-        }
-        return false;
-      });
-
-      const appliedCoupon = matchingPromos.find(p => p.tipo === 'coupon');
-      const promoToApply = appliedCoupon || matchingPromos[0];
-
-      let itemDiscount = 0;
-      if (promoToApply) {
-        if (promoToApply.tipo === 'qty') {
-          const qX = parseInt(promoToApply.qtyX) || 1;
-          const qY = parseInt(promoToApply.qtyY) || 0;
-          if (qty >= qX) {
-            const groups = Math.floor(qty / qX);
-            const promoQty = groups * (qX - qY);
-            if (promoToApply.qtyTipo === 'gratis') {
-              itemDiscount = promoQty * (parseFloat(item.precio) || 0);
-            } else if (promoToApply.qtyTipo === 'descuento') {
-              const pct = parseFloat(promoToApply.qtyDescuento) || 0;
-              itemDiscount = promoQty * (parseFloat(item.precio) || 0) * (pct / 100);
-            }
-          }
-        } else {
-          if (promoToApply.valorTipo === '%') {
-            itemDiscount = (parseFloat(item.precio) || 0) * (parseFloat(promoToApply.valor) / 100) * qty;
-          } else {
-            itemDiscount = parseFloat(promoToApply.valor) * qty;
-          }
-        }
-      }
-      totalItemDiscounts += Math.min(itemSubtotal, itemDiscount);
-    });
-
-    // 2. Order-level discounts
-    const subtotalAfterItems = subtotal - totalItemDiscounts;
-    const orderPromos = activePromos.filter(p => {
-      if (p.tipo === 'order') return true;
-      if (p.tipo === 'coupon') {
-        return p.aplicaA === 'pedido' && appliedCodes.includes(p.codigo.trim().toUpperCase());
-      }
-      return false;
-    });
-
-    const orderPromoToApply = orderPromos.find(p => {
-      const minC = parseFloat(p.minCompra) || 0;
-      return subtotalAfterItems >= minC;
-    });
-
-    let orderDiscount = 0;
-    if (orderPromoToApply) {
-      if (orderPromoToApply.valorTipo === '%') {
-        orderDiscount = subtotalAfterItems * (parseFloat(orderPromoToApply.valor) / 100);
-      } else {
-        orderDiscount = parseFloat(orderPromoToApply.valor);
-      }
-    }
-
-    const totalDiscountAmt = totalItemDiscounts + orderDiscount;
-    return { rate: subtotal > 0 ? (totalDiscountAmt / subtotal) : 0, amt: totalDiscountAmt };
-  };
-
-  const igvRate = 18;
-  const { rate: discount, amt: discountAmt } = calcDiscount();
-  const total = Number(Math.max(0, subtotal - discountAmt).toFixed(2));
-  const opGravada = total / (1 + (igvRate / 100));
-  const igvMonto = total - opGravada;
+  const igvRate = Number(empresa?.igv) || 18;
+  const { activePromos: activePromosList, rate: discount, amt: discountAmt } = computeCartPromotionsDiscount(cart, sucursalId, appliedCodes);
+  const cartBreakdown = calcCartTotals(cart, discountAmt, igvRate);
+  const subtotal = cartBreakdown.importeBruto;
+  const total = cartBreakdown.total;
+  const opGravada = cartBreakdown.subtotalSinIgv;
+  const igvMonto = cartBreakdown.igvMonto;
 
   // Real-time credit summary (Feature 4)
   const effectiveAdelantoInput = condicionPago === 'CREDITO' && usarAdelanto ? Number(adelantoMonto || 0) : 0;
   const creditSummary = calculateCreditSummary(total, effectiveAdelantoInput);
 
-  const text = theme === 'dark' ? 'text-white' : 'text-gray-900';
-  const inputCls = theme === 'dark' ? 'bg-transparent border-gray-600 text-white placeholder-gray-500' : 'bg-transparent border-gray-300 text-gray-900 placeholder-gray-400';
-  const sectionBg = theme === 'dark' ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200';
+  // Synchronize Nubefact venta_al_credito installments when credit balance or installment count changes
+  useEffect(() => {
+    if (condicionPago !== 'CREDITO') return;
+    const baseDate = /^\d{4}-\d{2}-\d{2}$/.test(fechaVencimiento) && fechaVencimiento >= todayLima()
+      ? fechaVencimiento
+      : addDaysIso(todayLima(), 30);
+    const nextCuotas = generateVentaAlCredito(creditSummary.saldoPendienteCredito, numCuotas, baseDate);
+    setCuotasCredito(nextCuotas);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [condicionPago, creditSummary.saldoPendienteCredito, numCuotas]);
+
+  const handleRedistributeCuotas = () => {
+    const firstIso = nubefactDateToIso(cuotasCredito[0]?.fecha_de_pago) || fechaVencimiento || addDaysIso(todayLima(), 30);
+    setCuotasCredito(generateVentaAlCredito(creditSummary.saldoPendienteCredito, numCuotas, firstIso));
+    setSaleError('');
+  };
+
+  const handleCuotaDateChange = (idx, nextIso) => {
+    const formatted = formatDateToNubefact(nextIso);
+    setCuotasCredito(prev => {
+      const updated = prev.map((c, i) => (i === idx ? { ...c, fecha_de_pago: formatted } : c));
+      const lastIso = nubefactDateToIso(updated[updated.length - 1]?.fecha_de_pago);
+      if (lastIso) setFechaVencimiento(lastIso);
+      return updated;
+    });
+    setSaleError('');
+  };
+
+  const handleCuotaImporteChange = (idx, rawVal) => {
+    const parsed = rawVal === '' ? '' : Number(rawVal);
+    setCuotasCredito(prev => prev.map((c, i) => (
+      i === idx ? { ...c, importe: parsed === '' ? '' : Number((Number(parsed) || 0).toFixed(2)) } : c
+    )));
+    setSaleError('');
+  };
+
+  const cuotasSum = Number(
+    cuotasCredito.reduce((sum, c) => sum + (Number(c.importe) || 0), 0).toFixed(2)
+  );
+  const cuotasBalanced = Math.abs(Math.round(cuotasSum * 100) - Math.round(creditSummary.saldoPendienteCredito * 100)) === 0;
+
+  const text = ds.text;
+  const inputCls = ds.inputCls;
+  const sectionBg = ds.cardBg;
+
+  const handleDocTypeChange = (nextType) => {
+    setDocType(nextType);
+    setClientErrors({});
+    setSaleError('');
+    setAddClientMsg('');
+    if (nextType === '-') {
+      const variosObj = {
+        id: 'varios',
+        docType: '-',
+        docNumber: '-',
+        name: 'Clientes Varios',
+        surname: '',
+        telefono: '',
+        correo: '',
+      };
+      setClient(variosObj);
+      setDocNumber('-');
+      setClientForm({
+        nombre: 'Clientes Varios',
+        apellidos: '',
+        documento: '-',
+        telefono: '',
+        correo: '',
+      });
+    } else {
+      setClient(null);
+      setDocNumber('');
+      setClientForm({ nombre: '', apellidos: '', documento: '', telefono: '', correo: '' });
+    }
+  };
 
   const handleSearch = () => {
+    if (docType === '-') return;
     setSaleError('');
     setCrmQuoteFeedback(null);
     const allClients = [
@@ -1354,6 +1445,7 @@ const StepCliente = ({ cart, onBack, onNext, theme, pageBg, preloadedClient, suc
   const handleKeyDown = (e) => { if (e.key === 'Enter') handleSearch(); };
 
   const handleAddClient = () => {
+    if (docType === '-') return;
     setSaleError('');
     setCrmQuoteFeedback(null);
     const effectiveDocNumber = docNumber.trim() || clientForm.documento.trim();
@@ -1413,8 +1505,7 @@ const StepCliente = ({ cart, onBack, onNext, theme, pageBg, preloadedClient, suc
       setDiscountMsg('✗ Código ya aplicado');
       return;
     }
-    const activePromos = getActivePromotions();
-    const couponPromo = activePromos.find(p => p.tipo === 'coupon' && p.codigo.trim().toUpperCase() === code);
+    const couponPromo = activePromosList.find(p => p.tipo === 'coupon' && p.codigo.trim().toUpperCase() === code);
 
     if (couponPromo) {
       let appliesToCart = false;
@@ -1430,7 +1521,7 @@ const StepCliente = ({ cart, onBack, onNext, theme, pageBg, preloadedClient, suc
       }
 
       if (appliesToCart) {
-        setAppliedCodes([...appliedCodes, code]);
+        setAppliedCodes(prev => [...prev, code]);
         setDiscountMsg('✓ Cupón aplicado');
         setDiscountCode('');
       } else {
@@ -1442,19 +1533,19 @@ const StepCliente = ({ cart, onBack, onNext, theme, pageBg, preloadedClient, suc
   };
 
   const handleRemoveDiscount = (codeToRemove) => {
-    setAppliedCodes(appliedCodes.filter(c => c !== codeToRemove));
+    setAppliedCodes(prev => prev.filter(c => c !== codeToRemove));
   };
 
-  const docPlaceholder = { DNI: '8 dígitos', CE: '9 dígitos', RUC: '11 dígitos' };
+  const docPlaceholder = { DNI: '8 dígitos', CE: '9 dígitos', RUC: '11 dígitos', '-': 'Clientes Varios (-)' };
 
-  const billingMode = empresa.modo_facturacion || 'INTERNO_PRE_FORMALIZACION';
+  const billingMode = normalizeBillingMode(empresa.modo_facturacion);
   const isRusRucEmpresa = empresa?.tipoDocumento === 'RUS' || empresa?.tipoDocumento === 'RUC';
   const isRucEmpresa = empresa?.tipoDocumento === 'RUC';
-  
+
   const availableSaleTypes = SALE_TYPES.filter(type => {
     if (billingMode === 'INTERNO_PRE_FORMALIZACION') return ['Ticket', 'Cotizar'].includes(type);
     if (type === 'Cotizar') return true;
-    if (type === 'Ticket') return ['DNI', 'CE', 'RUS', 'RUC'].includes(docType);
+    if (type === 'Ticket') return ['DNI', 'CE', 'RUS', 'RUC', '-'].includes(docType);
     if (type === 'Boleta') return isRusRucEmpresa;
     if (type === 'Factura') return isRucEmpresa;
     return true;
@@ -1557,7 +1648,8 @@ const StepCliente = ({ cart, onBack, onNext, theme, pageBg, preloadedClient, suc
 
   const proceed = () => {
     if (!can('ventas_caja', 'CREAR')) return;
-    const effectiveDoc = clientForm.documento?.trim() || docNumber?.trim() || '';
+    const isVariosSelected = docType === '-';
+    const effectiveDoc = isVariosSelected ? '-' : (clientForm.documento?.trim() || docNumber?.trim() || '');
     const rawAdelanto = condicionPago === 'CREDITO' && usarAdelanto ? Number(adelantoMonto || 0) : 0;
 
     if (condicionPago === 'CREDITO' && usarAdelanto) {
@@ -1569,14 +1661,38 @@ const StepCliente = ({ cart, onBack, onNext, theme, pageBg, preloadedClient, suc
       }
     }
 
+    const normalizedCuotas = condicionPago === 'CREDITO'
+      ? cuotasCredito.map((c, idx) => ({
+          cuota: idx + 1,
+          fecha_de_pago: String(c.fecha_de_pago || '').trim(),
+          importe: Number((Number(c.importe) || 0).toFixed(2)),
+        }))
+      : [];
+
+    const lastCuotaIso = condicionPago === 'CREDITO'
+      ? (nubefactDateToIso(normalizedCuotas[normalizedCuotas.length - 1]?.fecha_de_pago) || fechaVencimiento)
+      : null;
+
+    const resolvedClient = isVariosSelected
+      ? {
+          nombre: 'Clientes Varios',
+          apellidos: '',
+          documento: '-',
+          docType: '-',
+          telefono: '',
+          correo: '',
+          cliente_tipo_de_documento: '-',
+        }
+      : {
+          ...clientForm,
+          nombre: clientForm.nombre || client?.name || client?.nombre || '',
+          apellidos: clientForm.apellidos || client?.surname || client?.apellidos || '',
+          documento: effectiveDoc,
+          docType,
+        };
+
     const data = {
-      client: {
-        ...clientForm,
-        nombre: clientForm.nombre || client?.name || client?.nombre || '',
-        apellidos: clientForm.apellidos || client?.surname || client?.apellidos || '',
-        documento: effectiveDoc,
-        docType,
-      },
+      client: resolvedClient,
       saleType,
       discount,
       discountAmt,
@@ -1586,7 +1702,8 @@ const StepCliente = ({ cart, onBack, onNext, theme, pageBg, preloadedClient, suc
       igvMonto,
       igvRate,
       condicion_pago: condicionPago,
-      fecha_vencimiento: condicionPago === 'CREDITO' ? fechaVencimiento : null,
+      fecha_vencimiento: condicionPago === 'CREDITO' ? lastCuotaIso : null,
+      venta_al_credito: condicionPago === 'CREDITO' ? normalizedCuotas : [],
       adelanto_monto: condicionPago === 'CREDITO' && usarAdelanto ? Number(rawAdelanto.toFixed(2)) : 0,
       adelanto_metodo: condicionPago === 'CREDITO' && usarAdelanto && rawAdelanto > 0 ? adelantoMetodo : null,
       monto_adelanto: condicionPago === 'CREDITO' && usarAdelanto ? Number(rawAdelanto.toFixed(2)) : 0,
@@ -1600,6 +1717,12 @@ const StepCliente = ({ cart, onBack, onNext, theme, pageBg, preloadedClient, suc
     onNext(data);
   };
 
+  const sunatLiveHint = saleType === 'Factura' && docType !== 'RUC'
+    ? 'SUNAT / Nubefact: La Factura F001 (tipo 1) exige un cliente tipo "6" con RUC válido de 11 dígitos.'
+    : saleType === 'Boleta' && total > 700 && docType === '-'
+      ? 'SUNAT / Nubefact: Boleta mayor a S/ 700.00 bloquea Clientes Varios ("-"). Selecciona DNI, CE o RUC.'
+      : '';
+
   return (
     <div className={`flex flex-col flex-1 min-h-0 -m-6 ${pageBg}`}>
       <PageHeader onBack={() => navigate('/principal')} />
@@ -1610,40 +1733,58 @@ const StepCliente = ({ cart, onBack, onNext, theme, pageBg, preloadedClient, suc
         <div className="flex-1 min-h-0 overflow-y-auto px-8 py-5 space-y-4">
           {/* Doc search bar */}
           <div className="flex items-center gap-3">
-            <select value={docType} onChange={e => { setDocType(e.target.value); setDocNumber(''); setClient(null); setClientErrors({}); setSaleError(''); }}
-              className={`px-3 py-2 border rounded-full text-sm outline-none ${theme === 'dark' ? 'bg-gray-800 border-gray-600 text-white' : 'bg-white border-gray-300 text-gray-900'}`}>
-              {DOC_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+            <select
+              aria-label="Tipo de documento cliente"
+              value={docType}
+              onChange={e => handleDocTypeChange(e.target.value)}
+              className={`px-3 py-2 border rounded-full text-sm outline-none ${ds.inputDarkFilled}`}
+            >
+              {DOC_TYPES.map(t => <option key={t} value={t}>{DOC_TYPE_LABELS[t] || t}</option>)}
             </select>
             <input
-              value={docNumber}
+              value={docType === '-' ? 'Clientes Varios (sin documento)' : docNumber}
+              disabled={docType === '-'}
               onChange={e => { setDocNumber(sanitizeDocNumber(docType, e.target.value)); setSaleError(''); }}
               onKeyDown={handleKeyDown}
               placeholder={`Digite aquí la documentación del cliente (${docPlaceholder[docType]})`}
-              className={`flex-1 px-4 py-2 border rounded-full text-sm outline-none focus:ring-1 focus:ring-yellow-500 ${theme === 'dark' ? 'bg-gray-800 border-gray-600 text-white placeholder-gray-500' : 'bg-white border-gray-300 text-gray-900 placeholder-gray-400'}`}
+              className={`flex-1 px-4 py-2 border rounded-full text-sm outline-none focus:ring-1 focus:ring-yellow-500 disabled:opacity-60 ${ds.inputCls}`}
             />
-            <button type="button" onClick={handleSearch}
-              className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-white rounded-full text-sm font-semibold">
+            <button
+              type="button"
+              disabled={docType === '-'}
+              onClick={handleSearch}
+              className="px-4 py-2 bg-gray-800 hover:bg-gray-700 disabled:opacity-40 text-white rounded-full text-sm font-semibold"
+            >
               <FaSearch size={13} />
             </button>
           </div>
 
-          {/* SUNAT Mode indicator + Sale type tabs */}
+          {/* SUNAT / Nubefact Mode indicator + Sale type tabs */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className={`text-xs font-semibold uppercase tracking-wider ${ds.muted}`}>Tipo de comprobante</span>
-              <Badge dot color={billingMode === 'SUNAT_PRODUCCION' ? 'green' : billingMode === 'SUNAT_BETA' ? 'blue' : 'amber'}>
-                {billingMode === 'INTERNO_PRE_FORMALIZACION' ? 'Modo Interno · NV01' : billingMode === 'SUNAT_BETA' ? 'SUNAT Beta · UBL 2.1' : 'SUNAT Producción · UBL 2.1'}
+              <Badge dot color={billingMode === 'NUBEFACT_PRODUCCION' ? 'green' : billingMode === 'NUBEFACT_DEMO' ? 'blue' : 'amber'}>
+                {billingMode === 'INTERNO_PRE_FORMALIZACION'
+                  ? 'Modo Interno · NV01 (NO_APLICA)'
+                  : billingMode === 'NUBEFACT_DEMO'
+                    ? 'Nubefact Demo · API JSON V1'
+                    : 'Nubefact Producción · SUNAT'}
               </Badge>
             </div>
-            <div className={`flex rounded-none overflow-hidden border-b-0 ${theme === 'dark' ? 'bg-[#1a1a1a]' : 'bg-[#1a1a1a]'}`}>
+            <div className="flex rounded-xl overflow-hidden bg-[#1a1a1a]">
               {availableSaleTypes.map(t => (
                 <button type="button" key={t} onClick={() => { setSaleType(t); setSaleError(''); }}
                   className={`flex-1 py-2.5 text-sm font-semibold transition-colors
-                    ${saleType === t ? 'text-white underline underline-offset-4' : 'text-gray-400 hover:text-gray-200'}`}>
+                    ${saleType === t ? 'text-yellow-400 underline underline-offset-4' : 'text-gray-400 hover:text-gray-200'}`}>
                   {t === 'Ticket' ? 'Nota de Venta NV01' : t === 'Boleta' ? 'Boleta (B001)' : t === 'Factura' ? 'Factura (F001)' : t}
                 </button>
               ))}
             </div>
+            {sunatLiveHint && (
+              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-500 font-medium">
+                ⚠ {sunatLiveHint}
+              </div>
+            )}
           </div>
 
           {/* Client form fields */}
@@ -1755,7 +1896,7 @@ const StepCliente = ({ cart, onBack, onNext, theme, pageBg, preloadedClient, suc
                 <span className="text-green-400 text-sm font-semibold">✓ Cliente seleccionado</span>
                 <button
                   type="button"
-                  onClick={() => { setClient(null); setDocNumber(''); setClientForm({ nombre: '', apellidos: '', documento: '', telefono: '', correo: '' }); setClientErrors({}); setAddClientMsg(''); setSaleError(''); }}
+                  onClick={() => { if (docType === '-') setDocType('DNI'); setClient(null); setDocNumber(''); setClientForm({ nombre: '', apellidos: '', documento: '', telefono: '', correo: '' }); setClientErrors({}); setAddClientMsg(''); setSaleError(''); }}
                   className="text-xs text-red-400 hover:text-red-300 underline"
                 >
                   Cambiar cliente
@@ -1764,19 +1905,25 @@ const StepCliente = ({ cart, onBack, onNext, theme, pageBg, preloadedClient, suc
             )}
           </div>
 
-          {/* Condición de Pago + Fecha de Vencimiento + Adelanto / Inicial (Feature 4) */}
+          {/* Condición de Pago + Cuotas Nubefact venta_al_credito + Adelanto / Inicial */}
           <Card className={`space-y-3 ${ds.text}`}>
             <Input
+              filled
               label="Condición de pago"
               aria-label="Condición de pago"
               as="select"
               value={condicionPago}
               onChange={e => {
-                setCondicionPago(e.target.value);
+                const nextCond = e.target.value;
+                setCondicionPago(nextCond);
                 setSaleError('');
-                if (e.target.value !== 'CREDITO') {
+                if (nextCond !== 'CREDITO') {
                   setUsarAdelanto(false);
                   setAdelantoMonto('');
+                } else {
+                  const defaultDue = fechaVencimiento || addDaysIso(todayLima(), 30);
+                  setFechaVencimiento(defaultDue);
+                  setCuotasCredito(generateVentaAlCredito(creditSummary.saldoPendienteCredito, numCuotas, defaultDue));
                 }
               }}
             >
@@ -1786,19 +1933,9 @@ const StepCliente = ({ cart, onBack, onNext, theme, pageBg, preloadedClient, suc
 
             {condicionPago === 'CREDITO' && (
               <>
-                <Input
-                  label="Fecha de vencimiento"
-                  aria-label="Fecha de vencimiento"
-                  type="date"
-                  min={todayLima()}
-                  value={fechaVencimiento}
-                  onChange={e => { setFechaVencimiento(e.target.value); setSaleError(''); }}
-                  required
-                />
-
                 {/* Sección opcional: Registrar Adelanto / Inicial */}
-                <div className={`pt-2 border-t ${theme === 'dark' ? 'border-slate-700' : 'border-slate-200'} space-y-3`}>
-                  <div className="flex items-center justify-between gap-2">
+                <div className={`pt-2 border-t ${ds.divider} space-y-3`}>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
                     <label className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider cursor-pointer">
                       <input
                         type="checkbox"
@@ -1813,13 +1950,14 @@ const StepCliente = ({ cart, onBack, onNext, theme, pageBg, preloadedClient, suc
                       <span>Registrar Adelanto / Inicial (Opcional)</span>
                     </label>
                     <Badge color={creditSummary.adelantoPagadoHoy > 0 ? 'amber' : 'gray'} size="sm">
-                      {creditSummary.adelantoPagadoHoy > 0 ? 'Amortización parcial (PARCIAL)' : 'Sin inicial (PENDIENTE)'}
+                      {creditSummary.adelantoPagadoHoy > 0 ? 'Amortización inicial (PARCIAL)' : 'Sin inicial (PENDIENTE)'}
                     </Badge>
                   </div>
 
                   {usarAdelanto && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                       <Input
+                        filled
                         label="Monto de Adelanto (S/)"
                         aria-label="Monto de Adelanto (S/)"
                         type="number"
@@ -1834,6 +1972,7 @@ const StepCliente = ({ cart, onBack, onNext, theme, pageBg, preloadedClient, suc
                         }}
                       />
                       <Input
+                        filled
                         label="Método de Pago del Adelanto"
                         aria-label="Método de Pago del Adelanto"
                         as="select"
@@ -1851,6 +1990,83 @@ const StepCliente = ({ cart, onBack, onNext, theme, pageBg, preloadedClient, suc
                       </Input>
                     </div>
                   )}
+                </div>
+
+                {/* Cronograma estructurado Nubefact: venta_al_credito */}
+                <div className={`pt-3 border-t ${ds.divider} space-y-3`}>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div>
+                      <p className="text-xs font-bold uppercase tracking-wider">
+                        Cronograma de Cuotas (<span className="font-mono">venta_al_credito</span>)
+                      </p>
+                      <p className={`text-[11px] ${ds.muted}`}>
+                        Formato SUNAT/Nubefact <span className="font-mono">DD-MM-YYYY</span> descontando el adelanto inicial.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <select
+                        aria-label="Número de cuotas"
+                        value={numCuotas}
+                        onChange={e => {
+                          setNumCuotas(Number(e.target.value));
+                          setSaleError('');
+                        }}
+                        className={`px-3 py-1.5 border rounded-xl text-xs font-bold outline-none ${ds.inputDarkFilled}`}
+                      >
+                        {[1, 2, 3, 4, 6, 9, 12].map(n => (
+                          <option key={n} value={n}>{n} {n === 1 ? 'cuota' : 'cuotas'}</option>
+                        ))}
+                      </select>
+                      <Btn type="button" size="sm" variant="secondary" onClick={handleRedistributeCuotas}>
+                        Distribuir equitativamente
+                      </Btn>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                    {cuotasCredito.map((c, idx) => (
+                      <div
+                        key={c.cuota}
+                        className={`grid grid-cols-1 sm:grid-cols-12 items-center gap-2 rounded-xl border px-3 py-2 ${ds.cardFlat}`}
+                      >
+                        <div className="sm:col-span-3 flex items-center gap-2">
+                          <Badge color="indigo" size="sm">Cuota #{c.cuota}</Badge>
+                          <span className={`text-[11px] font-mono ${ds.muted}`}>{c.fecha_de_pago}</span>
+                        </div>
+                        <div className="sm:col-span-5">
+                          <input
+                            type="date"
+                            aria-label={`Fecha de pago cuota ${c.cuota}`}
+                            min={todayLima()}
+                            value={nubefactDateToIso(c.fecha_de_pago)}
+                            onChange={e => handleCuotaDateChange(idx, e.target.value)}
+                            className={`w-full px-3 py-1.5 border rounded-xl text-xs outline-none ${ds.inputDarkFilled}`}
+                          />
+                        </div>
+                        <div className="sm:col-span-4 flex items-center gap-1.5">
+                          <span className={`text-xs font-semibold ${ds.muted}`}>S/</span>
+                          <input
+                            type="number"
+                            aria-label={`Importe cuota ${c.cuota}`}
+                            min="0.01"
+                            step="0.01"
+                            value={c.importe}
+                            onChange={e => handleCuotaImporteChange(idx, e.target.value)}
+                            className={`w-full px-3 py-1.5 border rounded-xl text-xs font-bold text-right outline-none ${ds.inputDarkFilled}`}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className={`flex items-center justify-between rounded-xl border px-3 py-2 text-xs ${ds.cardFlat}`}>
+                    <span className={ds.muted}>
+                      Suma de cuotas vs Saldo a crédito (S/ {creditSummary.saldoPendienteCredito.toFixed(2)}):
+                    </span>
+                    <span className={`font-bold ${cuotasBalanced ? 'text-emerald-500' : 'text-red-400'}`}>
+                      S/ {cuotasSum.toFixed(2)} {cuotasBalanced ? '✓ Cuadrado' : '⚠ Descuadrado'}
+                    </span>
+                  </div>
                 </div>
               </>
             )}
@@ -1941,27 +2157,21 @@ const StepCliente = ({ cart, onBack, onNext, theme, pageBg, preloadedClient, suc
               );
             })}
           </div>
-          <div className={`border-t px-5 py-4 space-y-2 ${theme === 'dark' ? 'border-gray-700' : 'border-gray-200'}`}>
-            <div className="flex justify-between text-sm">
-              <span className={`font-semibold uppercase ${text}`}>Subtotal</span>
-              <span className={text}>S/. {subtotal.toFixed(2)}</span>
-            </div>
-            {discountAmt > 0 && (
-              <div className="flex justify-between text-sm">
-                <span className="text-green-400">Descuento</span>
-                <span className="text-green-400">−S/. {discountAmt.toFixed(2)}</span>
-              </div>
-            )}
-            <div className="flex justify-between text-sm">
-              <span className={`font-semibold uppercase ${text}`}>Op. Gravada</span>
+          <div className={`border-t px-5 py-4 space-y-2 ${ds.divider}`}>
+            <div className="flex justify-between text-xs">
+              <span className={`font-semibold uppercase ${ds.muted}`}>Subtotal (sin IGV)</span>
               <span className={text}>S/. {opGravada.toFixed(2)}</span>
             </div>
-            <div className="flex justify-between text-sm">
-              <span className={`font-semibold uppercase ${text}`}>IGV ({igvRate}%)</span>
+            <div className="flex justify-between text-xs">
+              <span className={`font-semibold uppercase ${ds.muted}`}>IGV ({igvRate}%)</span>
               <span className={text}>S/. {igvMonto.toFixed(2)}</span>
             </div>
-            <div className="flex justify-between font-bold text-base border-t pt-2 border-dashed border-gray-400 dark:border-gray-600">
-              <span className={text}>IMPORTE TOTAL</span>
+            <div className="flex justify-between text-xs">
+              <span className={`font-semibold uppercase ${discountAmt > 0 ? 'text-emerald-500' : ds.muted}`}>Descuentos</span>
+              <span className={discountAmt > 0 ? 'text-emerald-500 font-semibold' : ds.muted}>−S/. {discountAmt.toFixed(2)}</span>
+            </div>
+            <div className={`flex justify-between font-bold text-base border-t pt-2 border-dashed ${ds.divider}`}>
+              <span className={text}>TOTAL</span>
               <span className={text}>S/. {total.toFixed(2)}</span>
             </div>
 
@@ -2060,9 +2270,13 @@ const buildTicketHTML = (empresa, cart, saleData, payMethod, saleId, vendedor) =
 
   let creditExtraHtml = '';
   if (saleData?.condicion_pago === 'CREDITO') {
+    const cuotasRows = (saleData.venta_al_credito || [])
+      .map(c => `<tr><td colspan="3" style="text-align:right;font-size:10px">Cuota #${c.cuota} (${c.fecha_de_pago})</td><td style="text-align:right;font-size:10px">S/. ${Number(c.importe || 0).toFixed(2)}</td></tr>`)
+      .join('');
     creditExtraHtml = `
       <tr><td colspan="3" style="text-align:right">Adelanto Pagado Hoy (${saleData?.adelanto_metodo || 'Efectivo'})</td><td style="text-align:right">S/. ${adelantoAmt.toFixed(2)}</td></tr>
       <tr><td colspan="3" style="text-align:right;font-weight:bold">Saldo Pendiente a Crédito</td><td style="text-align:right;font-weight:bold">S/. ${saldoPend.toFixed(2)}</td></tr>
+      ${cuotasRows}
     `;
   }
 
@@ -2731,23 +2945,45 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
       setSaleError('Selecciona el medio de pago y completa el efectivo recibido.'); return false;
     }
     const saleId = getSaleId();
-    const igvPct = 18;
+    const [serieStr, numStr] = String(saleId).split('-');
+    const igvPct = Number(empresa?.igv) || 18;
     const totalVal = Number((saleData?.total || 0).toFixed(2));
-    const opGravadaVal = totalVal / (1 + (igvPct / 100));
-    const igvMontoVal = totalVal - opGravadaVal;
+    const opGravadaVal = Number((totalVal / (1 + (igvPct / 100))).toFixed(2));
+    const igvMontoVal = Number((totalVal - opGravadaVal).toFixed(2));
+    const effectiveMode = normalizeBillingMode(empresa?.modo_facturacion);
+    const resolvedSaleType = saleData?.saleType || 'Ticket';
+    const estadoSunat = resolveInitialSunatStatus(resolvedSaleType, effectiveMode);
 
     const record = {
       id: saleId,
-      tipo: saleData?.saleType || 'Ticket',
+      serie: serieStr || 'NV01',
+      numero: Number(numStr) || 1,
+      tipo: resolvedSaleType,
+      tipo_de_comprobante: NUBEFACT_TIPO_COMPROBANTE[resolvedSaleType] || null,
+      cliente_tipo_de_documento: resolveNubefactClientDocType(saleData?.client),
+      formato_de_pdf: ['TICKET', 'A4', 'A5'].includes(empresa?.formato_de_pdf) ? empresa.formato_de_pdf : 'TICKET',
+      enviar_automaticamente_a_la_sunat: Boolean(empresa?.enviar_automaticamente_a_la_sunat ?? true),
+      enviar_automaticamente_al_cliente: Boolean(empresa?.enviar_automaticamente_al_cliente ?? false),
+      estado_sunat: estadoSunat,
+      aceptada_por_sunat: false,
+      enlace: null,
+      enlace_del_pdf: null,
+      enlace_del_xml: null,
+      enlace_del_cdr: null,
+      codigo_hash: null,
+      cadena_para_codigo_qr: null,
+      sunat_responsecode: null,
+      sunat_description: estadoSunat === 'NO_APLICA' ? 'Comprobante interno pre-formalización (NV01)' : null,
       fecha: new Date().toISOString(),
       estado: 'Activo',
       sucursalId: saleData.sucursalId,
       condicion_pago: saleData.condicion_pago,
       fecha_vencimiento: saleData.fecha_vencimiento,
+      venta_al_credito: saleData.condicion_pago === 'CREDITO' ? (saleData.venta_al_credito || []) : [],
       adelanto_monto: saleData.condicion_pago === 'CREDITO' ? creditSummary.adelantoPagadoHoy : 0,
       adelanto_metodo: saleData.condicion_pago === 'CREDITO' && creditSummary.adelantoPagadoHoy > 0 ? (saleData.adelanto_metodo || 'Efectivo') : null,
       saldo_pendiente: saleData.condicion_pago === 'CREDITO' ? creditSummary.saldoPendienteCredito : 0,
-      modo_facturacion: empresa.modo_facturacion || 'INTERNO_PRE_FORMALIZACION',
+      modo_facturacion: effectiveMode,
       cliente: saleData?.client || null,
       vendedor: user?.name || user?.username || 'Vendedor',
       items: cart.map(({ item, qty }) => {
@@ -2762,6 +2998,8 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
           precio: parseFloat(item.precio || 0),
           qty,
           unidad_medida: getUnitLabel(item),
+          unidad_de_medida: getNubefactUnitCode(item),
+          tipo_de_igv: 1,
           permite_decimales: allowsDecimals(item),
           subtotal: calcExactSubtotal(qty, item.precio),
           _type: item._type,
@@ -2784,6 +3022,7 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
         direccion: empresa.direccion,
         telefono: empresa.telefono,
         pieFactura: empresa.pieFactura,
+        formato_de_pdf: empresa.formato_de_pdf || 'TICKET',
         logoPath: empresa.logoPath || null,
       } : null,
     };
@@ -3080,10 +3319,8 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
             </Badge>
           </div>
 
-          {/* Resumen de Facturación al Crédito (Feature 4) */}
-          <div className={`p-4 rounded-xl border text-sm space-y-2 ${
-            theme === 'dark' ? 'bg-slate-900/60 border-slate-700' : 'bg-slate-50 border-slate-200'
-          }`}>
+          {/* Resumen de Facturación al Crédito + Cuotas Nubefact */}
+          <div className={`p-4 rounded-xl border text-sm space-y-2 ${ds.cardFlat}`}>
             <div className="flex justify-between">
               <span className={ds.muted}>Total Comprobante:</span>
               <span className="font-bold">S/. {creditSummary.totalComprobante.toFixed(2)}</span>
@@ -3098,6 +3335,19 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
               <span className="text-amber-500 font-bold">Saldo Pendiente a Crédito (va a Cuentas por Cobrar):</span>
               <span className="font-extrabold text-amber-500">S/. {creditSummary.saldoPendienteCredito.toFixed(2)}</span>
             </div>
+            {Array.isArray(saleData.venta_al_credito) && saleData.venta_al_credito.length > 0 && (
+              <div className={`pt-2 border-t ${ds.divider} space-y-1`}>
+                <p className={`text-xs font-bold uppercase tracking-wider ${ds.muted}`}>
+                  Cuotas Programadas (venta_al_credito · {saleData.venta_al_credito.length})
+                </p>
+                {saleData.venta_al_credito.map(c => (
+                  <div key={c.cuota} className="flex justify-between text-xs">
+                    <span>Cuota #{c.cuota} · Vence {c.fecha_de_pago}</span>
+                    <span className="font-bold">S/. {Number(c.importe || 0).toFixed(2)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -3281,6 +3531,7 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
 ───────────────────────────────────────────────────────────────── */
 const Ventas = () => {
   const { theme } = useTheme();
+  const { user } = useAuth();
   const ds = useDS();
   const navigate = useNavigate();
   const { isGlobalScope, effectiveSucursalId } = usePermission();
@@ -3311,26 +3562,32 @@ const Ventas = () => {
   }, [sucursalId]);
 
   const [step, setStep] = useState(1); // 1 | 2 | 3
+  const [appliedCodes, setAppliedCodes] = useState([]);
   const [cart, setCart] = useState(() => (preload?.cart || []).reduce((rows, line) => {
     const type = line.item._type || (String(line.item.tipo).toUpperCase() === 'SERVICIO' ? 'Servicio' : 'Producto');
     const source = (type === 'Servicio' ? servicios : productos).find(p => String(p.id) === String(line.item.id) && p.nombre === line.item.nombre);
     const baseItem = { ...source, ...line.item, precio: line.item.precio, _type: type };
     const isDec = allowsDecimals(baseItem);
     const qty = normalizeQty(line.qty, isDec);
+    if (qty <= 0) return rows;
     const key = baseItem.varianteId ? `${type}-${baseItem.parentProductId || baseItem.id}-var-${baseItem.varianteId}` : `${type}-${baseItem.id}`;
-    const found = rows.find(row => {
+    const exists = rows.some(row => {
       const rKey = row.item.varianteId ? `${row.item._type}-${row.item.parentProductId || row.item.id}-var-${row.item.varianteId}` : `${row.item._type}-${row.item.id}`;
       return rKey === key;
     });
-    if (found) found.qty = normalizeQty(found.qty + qty, isDec);
-    else if (qty > 0) rows.push({ item: baseItem, qty });
-    return rows;
+    if (exists) {
+      return rows.map(row => {
+        const rKey = row.item.varianteId ? `${row.item._type}-${row.item.parentProductId || row.item.id}-var-${row.item.varianteId}` : `${row.item._type}-${row.item.id}`;
+        return rKey === key ? { ...row, qty: normalizeQty(row.qty + qty, isDec) } : row;
+      });
+    }
+    return [...rows, { cartKey: key, item: baseItem, qty }];
   }, []));
   const [saleData, setSaleData] = useState(null);
 
   // Feature 1: Bloqueo Estricto de Ventas sin Caja Abierta o desde Otro Dispositivo
-  const activeCaja = typeof getActiveCajaByBranch === 'function' ? getActiveCajaByBranch(sucursalId) : null;
-  const blockedCheck = typeof isCajaBlockedForCurrentUser === 'function' ? isCajaBlockedForCurrentUser(sucursalId) : { blocked: false };
+  const activeCaja = typeof getActiveCajaByBranch === 'function' ? getActiveCajaByBranch(sucursalId, user) : null;
+  const blockedCheck = typeof isCajaBlockedForCurrentUser === 'function' ? isCajaBlockedForCurrentUser(sucursalId, user) : { blocked: false };
   const branchCanOperate = Boolean(activeCaja && !blockedCheck.blocked);
   const posAccess = resolvePosAccessState({
     canOperatePOS: branchCanOperate,
@@ -3339,6 +3596,7 @@ const Ventas = () => {
     cajaSesiones,
     sucursalId,
     terminalInfo,
+    user,
   });
 
   const branches = getBranches();
@@ -3354,7 +3612,7 @@ const Ventas = () => {
               aria-label="Sucursal"
               value={sucursalId}
               onChange={e => setSucursalId(e.target.value)}
-              className={`px-3 py-1.5 rounded-lg border text-xs ${ds.input}`}
+              className={`px-3 py-1.5 rounded-lg border text-xs ${ds.inputDarkFilled}`}
             >
               {branches.map(b => <option key={b.id} value={b.id}>{b.nombre}</option>)}
             </select>
@@ -3407,7 +3665,16 @@ const Ventas = () => {
     );
   }
 
-  const sharedProps = { theme, pageBg: ds.pageBg, sucursalId, onSucursalChange: setSucursalId, preloadedClient: preload?.preloadedClient, crmPreloadInfo: preload };
+  const sharedProps = {
+    theme,
+    pageBg: ds.pageBg,
+    sucursalId,
+    onSucursalChange: setSucursalId,
+    preloadedClient: preload?.preloadedClient,
+    crmPreloadInfo: preload,
+    appliedCodes,
+    setAppliedCodes,
+  };
 
   if (step === 1) return <StepProductos {...sharedProps} cart={cart} setCart={setCart} onNext={() => setStep(2)} />;
   if (step === 2) return <StepCliente  {...sharedProps} cart={cart} onBack={() => setStep(1)} onNext={data => { setSaleData(data); setStep(3); }} />;

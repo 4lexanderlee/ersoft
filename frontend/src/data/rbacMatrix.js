@@ -1,4 +1,4 @@
-export const PERMISSION_ACTIONS = ['VER', 'CREAR', 'EDITAR', 'ELIMINAR', 'TRANSPASAR', 'ANULAR', 'APROBAR_RENDICION'];
+export const PERMISSION_ACTIONS = ['VER', 'CREAR', 'EDITAR', 'ELIMINAR', 'TRANSPASAR', 'ANULAR', 'APROBAR_RENDICION', 'TRANSFERIR', 'CONCILIAR'];
 
 const toGranularPermissions = (allowedByModule) => Object.fromEntries(
   Object.entries(allowedByModule).map(([module, allowedActions]) => [
@@ -22,6 +22,7 @@ export const RBAC_MATRIX = {
     tesoreria_cxp: ['VER', 'CREAR', 'EDITAR'],
     tesoreria_gastos: ['VER', 'CREAR', 'EDITAR', 'APROBAR_RENDICION'],
     tesoreria_balance: ['VER', 'CREAR', 'EDITAR'],
+    cuentas_financieras: ['VER', 'CREAR', 'TRANSFERIR', 'CONCILIAR'],
     estado_resultados: ['VER'],
     graficos_rendimiento: ['VER'],
     tbf: ['VER', 'CREAR', 'EDITAR', 'ANULAR'],
@@ -46,6 +47,7 @@ export const RBAC_MATRIX = {
     tesoreria_cxp: ['VER', 'CREAR', 'EDITAR'],
     tesoreria_gastos: ['VER', 'CREAR', 'EDITAR', 'APROBAR_RENDICION'],
     tesoreria_balance: ['VER', 'CREAR', 'EDITAR'],
+    cuentas_financieras: ['VER', 'CREAR', 'TRANSFERIR', 'CONCILIAR'],
     estado_resultados: ['VER'],
     graficos_rendimiento: ['VER'],
     tbf: ['VER', 'CREAR', 'EDITAR', 'ANULAR'],
@@ -70,6 +72,7 @@ export const RBAC_MATRIX = {
     tesoreria_cxp: [],
     tesoreria_gastos: [],
     tesoreria_balance: [],
+    cuentas_financieras: [],
     estado_resultados: [],
     graficos_rendimiento: [],
     tbf: ['VER', 'CREAR'],
@@ -90,6 +93,7 @@ export const RBAC_MATRIX = {
     calendario_sucursal: ['VER', 'CREAR', 'EDITAR'],
     ventas_caja: [],
     rendiciones_cxc_cxp: [],
+    cuentas_financieras: [],
     estado_resultados: [],
     graficos_rendimiento: [],
     tbf: [],

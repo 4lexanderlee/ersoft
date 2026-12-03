@@ -20,10 +20,10 @@ import { useFinanzas } from '../context/FinanzasContext';
 import { usePermission } from '../hooks/usePermission';
 import { useDS } from '../hooks/useDS';
 import { financialSummary, getBranches, inBranch, inPeriod, money, todayLima } from '../utils/businessData';
-import { FaSync } from 'react-icons/fa';
 import Card from '../components/ui/Card';
 import Badge from '../components/ui/Badge';
 import Input from '../components/ui/Input';
+import RefreshButton from '../components/ui/RefreshButton';
 
 Chart.register(
   BarController, BarElement,
@@ -244,23 +244,21 @@ const filterComp = (comp, desde, hasta) =>
   desde || hasta ? comp.filter(c => inRange(c.fecha, desde, hasta)) : comp;
 
 // ─── Sub-componentes UI ────────────────────────────────────────
-const ChartCard = ({ title, subtitle, children, isDark }) => (
-  <div className={`flex flex-col rounded-2xl border p-4 gap-2 min-h-[300px]
-    ${isDark ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'}`}>
+const ChartCard = ({ title, subtitle, children, ds }) => (
+  <Card padding="p-4" className="flex flex-col gap-2 min-h-[300px]">
     <div>
-      <h3 className={`font-bold text-xs uppercase tracking-wider ${isDark ? 'text-gray-200' : 'text-gray-700'}`}>{title}</h3>
-      {subtitle && <p className={`text-[11px] mt-0.5 ${isDark ? 'text-gray-400' : 'text-gray-400'}`}>{subtitle}</p>}
+      <h3 className={`font-bold text-xs uppercase tracking-wider ${ds.text}`}>{title}</h3>
+      {subtitle && <p className={`text-[11px] mt-0.5 ${ds.muted}`}>{subtitle}</p>}
     </div>
     <div className="flex-1 relative">{children}</div>
-  </div>
+  </Card>
 );
 
-const KPI = ({ label, value, accent, isDark }) => (
-  <div className={`rounded-xl border px-4 py-3 flex flex-col gap-0.5
-    ${isDark ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'}`}>
-    <span className={`text-[10px] uppercase tracking-wider ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>{label}</span>
+const KPI = ({ label, value, accent, ds }) => (
+  <Card padding="px-4 py-3" className="flex flex-col gap-0.5">
+    <span className={`text-[10px] uppercase tracking-wider ${ds.muted}`}>{label}</span>
     <span className={`text-lg font-extrabold ${accent}`}>{value}</span>
-  </div>
+  </Card>
 );
 
 // ─── Presets y Constantes ───────────────────────────────────────
@@ -470,22 +468,20 @@ const Graficos = () => {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [drawCharts]);
 
-  const pageBg  = isDark ? 'bg-[#313b48]' : 'bg-[#d6d0d4]';
-  const inp     = isDark ? 'bg-gray-700 border-gray-600 text-white placeholder-gray-400' : 'bg-white border-gray-300 text-gray-800';
   const btnBase = `px-3 py-1.5 rounded-full text-xs font-semibold border transition-all`;
-  const btnAct  = isDark ? 'bg-teal-500 text-white border-teal-500' : 'bg-teal-600 text-white border-teal-600';
-  const btnIdle = isDark ? 'border-gray-600 text-gray-300 hover:border-teal-400' : 'border-gray-300 text-gray-600 hover:border-teal-500';
+  const btnAct  = ds.isDark ? 'bg-teal-500 text-white border-teal-500' : 'bg-teal-600 text-white border-teal-600';
+  const btnIdle = ds.isDark ? 'border-gray-600 text-gray-300 hover:border-teal-400' : 'border-gray-300 text-gray-600 hover:border-teal-500';
 
   return (
-    <div className={`flex flex-col gap-4 min-h-full -m-6 p-6 ${pageBg}`}>
+    <div className={`flex flex-col gap-4 min-h-full -m-6 p-6 ${ds.pageBg}`}>
 
       {/* ── Encabezado ── */}
       <div className="flex items-start justify-between flex-wrap gap-3">
         <div>
-          <h1 className={`text-2xl font-extrabold tracking-tight ${isDark ? 'text-white' : 'text-gray-900'}`}>
+          <h1 className={`text-2xl font-extrabold tracking-tight ${ds.text}`}>
             Panel de Estadísticas Avanzadas
           </h1>
-          <p className={`text-xs mt-0.5 ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
+          <p className={`text-xs mt-0.5 ${ds.muted}`}>
             Datos en tiempo real · filtra por sede y rango de fechas
           </p>
         </div>
@@ -505,21 +501,13 @@ const Graficos = () => {
               ))}
             </Input>
           </div>
-          <button
-            type="button"
-            onClick={refreshFinanzas}
-            title="Sincronizar comprobantes y finanzas"
-            className={`p-2 rounded-xl border transition-colors shrink-0 ${isDark ? 'border-gray-600 text-gray-300 hover:bg-gray-700 hover:text-white' : 'border-gray-300 text-gray-600 hover:bg-gray-100'}`}
-          >
-            <FaSync size={13} />
-          </button>
+          <RefreshButton onRefresh={refreshFinanzas} />
         </div>
       </div>
 
       {/* ── Barra de filtro de fechas ── */}
-      <div className={`flex flex-wrap items-center gap-2 rounded-2xl border p-3
-        ${isDark ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'}`}>
-        <span className={`text-xs font-semibold uppercase tracking-wider mr-1 ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>
+      <Card padding="p-3" className="flex flex-wrap items-center gap-2">
+        <span className={`text-xs font-semibold uppercase tracking-wider mr-1 ${ds.muted}`}>
           📅 Rango:
         </span>
         {PRESETS.map((p, i) => (
@@ -528,21 +516,21 @@ const Graficos = () => {
           </button>
         ))}
         <div className="flex items-center gap-1 ml-auto">
-          <span className={`text-xs ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>Desde</span>
-          <input type="date" value={desde} onChange={e => { setDesde(e.target.value); setActivePreset(-1); }} className={`text-xs px-2 py-1.5 border rounded-lg outline-none ${inp}`} />
-          <span className={`text-xs ${isDark ? 'text-gray-400' : 'text-gray-500'}`}>Hasta</span>
-          <input type="date" value={hasta} onChange={e => { setHasta(e.target.value); setActivePreset(-1); }} className={`text-xs px-2 py-1.5 border rounded-lg outline-none ${inp}`} />
+          <span className={`text-xs ${ds.muted}`}>Desde</span>
+          <input type="date" value={desde} onChange={e => { setDesde(e.target.value); setActivePreset(-1); }} className={`text-xs px-2 py-1.5 border rounded-lg outline-none ${ds.inputDarkFilled}`} />
+          <span className={`text-xs ${ds.muted}`}>Hasta</span>
+          <input type="date" value={hasta} onChange={e => { setHasta(e.target.value); setActivePreset(-1); }} className={`text-xs px-2 py-1.5 border rounded-lg outline-none ${ds.inputDarkFilled}`} />
         </div>
-      </div>
+      </Card>
 
       {/* ── Tabs (Pestañas) ── */}
-      <div className="flex gap-2 border-b border-gray-300 dark:border-gray-600 mt-2">
+      <div className={`flex gap-2 border-b ${ds.divider} mt-2`}>
         {TABS.map((tab, i) => (
           <button key={tab} onClick={() => setActiveTab(i)}
             className={`px-5 py-2.5 rounded-t-lg font-bold text-sm transition-colors ${
               activeTab === i
-                ? (isDark ? 'bg-gray-800 text-teal-400 border-t-[3px] border-l border-r border-gray-700' : 'bg-white text-teal-600 border-t-[3px] border-l border-r border-gray-200 shadow-sm')
-                : (isDark ? 'text-gray-400 hover:text-gray-200 border-t-[3px] border-transparent' : 'text-gray-500 hover:text-gray-800 border-t-[3px] border-transparent')
+                ? (ds.isDark ? 'bg-gray-800 text-teal-400 border-t-[3px] border-l border-r border-gray-700' : 'bg-white text-teal-600 border-t-[3px] border-l border-r border-gray-200 shadow-sm')
+                : `${ds.muted} hover:${ds.text} border-t-[3px] border-transparent`
             }`}
           >
             {tab}
@@ -552,21 +540,21 @@ const Graficos = () => {
 
       {/* ── KPIs Generales (Siempre visibles) ── */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 mt-2">
-        <KPI label="Total Vendido"   value={fmt.format(kpis.total)}  accent="text-teal-500"  isDark={isDark} />
+        <KPI label="Total Vendido"   value={fmt.format(kpis.total)}  accent="text-teal-500"  ds={ds} />
         {activeTab === 2 ? (
-          <KPI label="Ganancia Neta" value={money(financial.profit)} accent="text-green-500" isDark={isDark} />
+          <KPI label="Ganancia Neta" value={money(financial.profit)} accent="text-green-500" ds={ds} />
         ) : (
-          <KPI label="Ticket Promedio" value={fmt.format(kpis.avg)} accent="text-indigo-400" isDark={isDark} />
+          <KPI label="Ticket Promedio" value={fmt.format(kpis.avg)} accent="text-indigo-400" ds={ds} />
         )}
-        <KPI label="Nº Ventas"       value={kpis.nVentas}             accent="text-blue-500"  isDark={isDark} />
+        <KPI label="Nº Ventas"       value={kpis.nVentas}             accent="text-blue-500"  ds={ds} />
         
         {activeTab === 1 ? (
-          <KPI label="Stock Muerto"  value={`${kpis.stockMuertoVal} prod.`} accent="text-purple-400" isDark={isDark} />
+          <KPI label="Stock Muerto"  value={`${kpis.stockMuertoVal} prod.`} accent="text-purple-400" ds={ds} />
         ) : (
-          <KPI label="Anulados"      value={kpis.nAnul}               accent="text-red-400"   isDark={isDark} />
+          <KPI label="Anulados"      value={kpis.nAnul}               accent="text-red-400"   ds={ds} />
         )}
-        <KPI label="Stock Crítico"   value={`${kpis.stockC} prod.`}   accent="text-red-500"   isDark={isDark} />
-        <KPI label="A Reordenar"     value={`${kpis.stockW} prod.`}   accent="text-amber-400" isDark={isDark} />
+        <KPI label="Stock Crítico"   value={`${kpis.stockC} prod.`}   accent="text-red-500"   ds={ds} />
+        <KPI label="A Reordenar"     value={`${kpis.stockW} prod.`}   accent="text-amber-400" ds={ds} />
       </div>
 
       {/* ── Desglose Financiero y Tributario RF-12 (RN-01, RN-02, RN-03, RN-04) ── */}
@@ -650,49 +638,48 @@ const Graficos = () => {
       
       {activeTab === 0 && (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 flex-1">
-          <ChartCard title="Ventas Mensuales" subtitle="Ingresos por mes · resaltado = mejor mes" isDark={isDark}><canvas ref={refs.bar.canvas} /></ChartCard>
-          <ChartCard title="Categorías Vendidas" subtitle="Distribución de ingresos por categoría" isDark={isDark}><canvas ref={refs.pie.canvas} /></ChartCard>
-          <ChartCard title="Estado Crítico de Stock" subtitle="Verde OK · Amarillo Reordenar · Rojo Sin stock" isDark={isDark}><canvas ref={refs.donut.canvas} /></ChartCard>
-          <ChartCard title="Tickets Anulados por Mes" subtitle="Cantidad de comprobantes anulados" isDark={isDark}><canvas ref={refs.anul.canvas} /></ChartCard>
-          <ChartCard title="Ticket Promedio" subtitle="Valor promedio por venta · tendencia mensual" isDark={isDark}><canvas ref={refs.avg.canvas} /></ChartCard>
-          <ChartCard title="Total de Clientes Nuevos" subtitle="Nuevos clientes registrados por mes" isDark={isDark}><canvas ref={refs.cli.canvas} /></ChartCard>
+          <ChartCard title="Ventas Mensuales" subtitle="Ingresos por mes · resaltado = mejor mes" ds={ds}><canvas ref={refs.bar.canvas} /></ChartCard>
+          <ChartCard title="Categorías Vendidas" subtitle="Distribución de ingresos por categoría" ds={ds}><canvas ref={refs.pie.canvas} /></ChartCard>
+          <ChartCard title="Estado Crítico de Stock" subtitle="Verde OK · Amarillo Reordenar · Rojo Sin stock" ds={ds}><canvas ref={refs.donut.canvas} /></ChartCard>
+          <ChartCard title="Tickets Anulados por Mes" subtitle="Cantidad de comprobantes anulados" ds={ds}><canvas ref={refs.anul.canvas} /></ChartCard>
+          <ChartCard title="Ticket Promedio" subtitle="Valor promedio por venta · tendencia mensual" ds={ds}><canvas ref={refs.avg.canvas} /></ChartCard>
+          <ChartCard title="Total de Clientes Nuevos" subtitle="Nuevos clientes registrados por mes" ds={ds}><canvas ref={refs.cli.canvas} /></ChartCard>
         </div>
       )}
 
       {activeTab === 1 && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 flex-1">
           <div className="md:col-span-2">
-            <ChartCard title="Top 10 Productos Más Vendidos" subtitle="Por cantidad de unidades vendidas" isDark={isDark}><canvas ref={refs.topProd.canvas} /></ChartCard>
+            <ChartCard title="Top 10 Productos Más Vendidos" subtitle="Por cantidad de unidades vendidas" ds={ds}><canvas ref={refs.topProd.canvas} /></ChartCard>
           </div>
-          <ChartCard title="Productos vs Servicios" subtitle="Ingreso generado según tipo de item" isDark={isDark}><canvas ref={refs.prodServ.canvas} /></ChartCard>
+          <ChartCard title="Productos vs Servicios" subtitle="Ingreso generado según tipo de item" ds={ds}><canvas ref={refs.prodServ.canvas} /></ChartCard>
           
           <div className="md:col-span-3">
-             <div className={`flex flex-col rounded-2xl border p-4 gap-2 h-full
-                ${isDark ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'}`}>
+             <Card padding="p-4" className="flex flex-col gap-2 h-full">
                 <div>
-                  <h3 className={`font-bold text-xs uppercase tracking-wider ${isDark ? 'text-gray-200' : 'text-gray-700'}`}>Alerta de Stock Muerto</h3>
-                  <p className={`text-[11px] mt-0.5 ${isDark ? 'text-gray-400' : 'text-gray-400'}`}>Productos con inventario que NO tienen ventas registradas en el rango de fechas seleccionado</p>
+                  <h3 className={`font-bold text-xs uppercase tracking-wider ${ds.text}`}>Alerta de Stock Muerto</h3>
+                  <p className={`text-[11px] mt-0.5 ${ds.muted}`}>Productos con inventario que NO tienen ventas registradas en el rango de fechas seleccionado</p>
                 </div>
-                <div className="overflow-x-auto mt-2 border rounded-xl dark:border-gray-700 max-h-64 overflow-y-auto">
+                <div className={`overflow-x-auto mt-2 border rounded-xl ${ds.divider} max-h-64 overflow-y-auto`}>
                     <table className="w-full text-xs text-left">
-                        <thead className={`sticky top-0 ${isDark ? 'bg-gray-700 text-gray-300' : 'bg-gray-100 text-gray-600'}`}>
+                        <thead className={`sticky top-0 ${ds.isDark ? 'bg-gray-700 text-gray-300' : 'bg-gray-100 text-gray-600'}`}>
                             <tr><th className="px-4 py-2">Producto</th><th className="px-4 py-2">Lote ID</th><th className="px-4 py-2">Stock Paralizado</th><th className="px-4 py-2">Costo Total Perdido</th></tr>
                         </thead>
                         <tbody>
                             {stockMuertoList.length > 0 ? stockMuertoList.map((p, i) => (
-                                <tr key={i} className={`border-b last:border-0 ${isDark ? 'border-gray-700 text-gray-300' : 'border-gray-200 text-gray-700'}`}>
+                                <tr key={i} className={`border-b last:border-0 ${ds.divider} ${ds.text}`}>
                                     <td className="px-4 py-2 font-semibold">{p.nombre}</td>
                                     <td className="px-4 py-2">{p.loteId || 'Sin Lote'}</td>
                                     <td className="px-4 py-2 text-red-500 font-bold">{p.stock}</td>
                                     <td className="px-4 py-2">{fmt.format((p.stock || 0) * (p.costo || 0))}</td>
                                 </tr>
                             )) : (
-                                <tr><td colSpan="4" className="px-4 py-4 text-center text-gray-500">No hay stock muerto detectado. ¡Buen trabajo de rotación!</td></tr>
+                                <tr><td colSpan="4" className={`px-4 py-4 text-center ${ds.muted}`}>No hay stock muerto detectado. ¡Buen trabajo de rotación!</td></tr>
                             )}
                         </tbody>
                     </table>
                 </div>
-             </div>
+             </Card>
           </div>
         </div>
       )}
@@ -700,13 +687,13 @@ const Graficos = () => {
       {activeTab === 2 && (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 flex-1">
           <div className="xl:col-span-2">
-            <ChartCard title="Análisis de Margen de Utilidad (Ganancia Real)" subtitle="Ventas sin IGV menos costo de ventas y gastos aprobados" isDark={isDark}>
+            <ChartCard title="Análisis de Margen de Utilidad (Ganancia Real)" subtitle="Ventas sin IGV menos costo de ventas y gastos aprobados" ds={ds}>
                <canvas ref={refs.margen.canvas} />
             </ChartCard>
           </div>
-          <ChartCard title="Medios de Cobro" subtitle="Ingresos separados por Medio de Pago" isDark={isDark}><canvas ref={refs.metodos.canvas} /></ChartCard>
+          <ChartCard title="Medios de Cobro" subtitle="Ingresos separados por Medio de Pago" ds={ds}><canvas ref={refs.metodos.canvas} /></ChartCard>
           <div className="xl:col-span-3">
-             <ChartCard title="Top 5 Mejores Clientes" subtitle="Clientes que generaron más ingresos económicos (VIPs)" isDark={isDark}>
+             <ChartCard title="Top 5 Mejores Clientes" subtitle="Clientes que generaron más ingresos económicos (VIPs)" ds={ds}>
                 <canvas ref={refs.topCli.canvas} />
              </ChartCard>
           </div>

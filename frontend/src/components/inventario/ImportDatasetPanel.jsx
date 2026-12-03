@@ -4,6 +4,7 @@ import { useTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../context/AuthContext';
 import { useInventario } from '../../context/InventarioContext';
 import { useDS } from '../../hooks/useDS';
+import { usePermission } from '../../hooks/usePermission';
 import {
   FaTimes,
   FaUpload,
@@ -14,146 +15,26 @@ import {
   FaDownload,
 } from 'react-icons/fa';
 import Btn from '../ui/Btn';
-
-/**
- * Standard columns supported in ERSOFT Mass Importer:
- * Lote, Almacen, Nombre, Tipo, UNIDAD_MEDIDA, FAMILIA, CATEGORIA, SUBCATEGORIA, TALLA, COLOR,
- * Precio, Costo, Cod Barras, Stock, Descripción, Dsct, Tipo Dsct, Valor Dsct, Vig Inicio, Vig Fin, Imagen url
- */
-const COLUMNS = [
-  'Lote',
-  'Almacen',
-  'Nombre',
-  'Tipo',
-  'UNIDAD_MEDIDA',
-  'FAMILIA',
-  'CATEGORIA',
-  'SUBCATEGORIA',
-  'TALLA',
-  'COLOR',
-  'Precio',
-  'Costo',
-  'Cod Barras',
-  'Stock',
-  'Descripción',
-  'Dsct',
-  'Tipo Dsct',
-  'Valor Dsct',
-  'Vig Inicio',
-  'Vig Fin',
-  'Imagen url',
-];
-
-const VALID_SUNAT_UMS = new Set(['NIU', 'KGM', 'MTR', 'LTR', 'ZZ', 'UNIDAD', 'KILOGRAMO', 'METRO', 'LITRO']);
-const DECIMAL_UMS = new Set(['KGM', 'MTR', 'LTR', 'KILOGRAMO', 'METRO', 'LITRO']);
-
-const safeStr = (v) => (v == null ? '' : String(v).trim());
-
-/**
- * Normalise Excel dates to YYYY-MM-DD
- */
-const parseExcelDate = (v) => {
-  if (v == null || v === '') return '';
-
-  if (v instanceof Date) {
-    if (isNaN(v.getTime())) return '';
-    const y = v.getFullYear();
-    const m = String(v.getMonth() + 1).padStart(2, '0');
-    const d = String(v.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  }
-
-  const s = String(v).trim();
-  if (s === '') return '';
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-
-  const dmySlash = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-  if (dmySlash) {
-    const [, d, m, y] = dmySlash;
-    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
-  }
-
-  const dmyDash = s.match(/^(\d{1,2})-(\d{1,2})-(\d{4})$/);
-  if (dmyDash) {
-    const [, d, m, y] = dmyDash;
-    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
-  }
-
-  const num = parseFloat(s);
-  if (!isNaN(num) && num > 1000 && /^\d+(\.\d+)?$/.test(s)) {
-    try {
-      const d = XLSX.SSF.parse_date_code(num);
-      if (d && d.y > 1900) {
-        return `${d.y}-${String(d.m).padStart(2, '0')}-${String(d.d).padStart(2, '0')}`;
-      }
-    } catch { /* ignore */ }
-  }
-
-  return '';
-};
-
-/**
- * Validate a single row
- */
-const validateRow = (row, rowIndex, lotes, existingBarcodes) => {
-  const errs = [];
-  const tipo = safeStr(row['Tipo']).charAt(0).toUpperCase() + safeStr(row['Tipo']).slice(1).toLowerCase();
-
-  if (!tipo || (tipo !== 'Producto' && tipo !== 'Servicio')) {
-    errs.push(`Fila ${rowIndex}: Tipo inválido "${row['Tipo']}" (debe ser Producto o Servicio)`);
-  }
-
-  // UM validation
-  const rawUM = safeStr(row['UNIDAD_MEDIDA'] || row['UM']).toUpperCase();
-  if (rawUM !== '' && !VALID_SUNAT_UMS.has(rawUM)) {
-    errs.push(`Fila ${rowIndex}: Unidad de Medida "${rawUM}" inválida. Usa NIU, KGM, MTR, LTR o ZZ.`);
-  }
-
-  if (!safeStr(row['Nombre'])) errs.push(`Fila ${rowIndex}: Nombre es obligatorio`);
-
-  if (!safeStr(row['Precio']) || isNaN(parseFloat(safeStr(row['Precio']))) || parseFloat(safeStr(row['Precio'])) < 0) {
-    errs.push(`Fila ${rowIndex}: Precio inválido`);
-  }
-  if (!safeStr(row['Costo']) || isNaN(parseFloat(safeStr(row['Costo']))) || parseFloat(safeStr(row['Costo'])) < 0) {
-    errs.push(`Fila ${rowIndex}: Costo inválido (Deje en 0 mínimo)`);
-  }
-
-  if (tipo === 'Producto') {
-    if (!safeStr(row['Lote'])) {
-      errs.push(`Fila ${rowIndex}: Lote es obligatorio para Productos`);
-    } else {
-      const loteExists = lotes.some(l => l.nombre.trim().toLowerCase() === safeStr(row['Lote']).toLowerCase() && l.estado === 'Activo');
-      if (!loteExists) errs.push(`Fila ${rowIndex}: Lote "${row['Lote']}" no existe o no está activo`);
-    }
-
-    const stock = safeStr(row['Stock']);
-    const isDecimal = DECIMAL_UMS.has(rawUM);
-    if (stock !== '') {
-      const stockNum = isDecimal ? parseFloat(stock) : parseInt(stock, 10);
-      if (isNaN(stockNum) || stockNum < (isDecimal ? 0.001 : 0)) {
-        errs.push(`Fila ${rowIndex}: Stock debe ser un número positivo${isDecimal ? ' (decimal permitido, ej. 25.500)' : ''}`);
-      }
-    }
-  }
-
-  // Barcode validation
-  const barcode = safeStr(row['Cod Barras']);
-  if (barcode !== '') {
-    if (!/^\d{6,}$/.test(barcode)) {
-      errs.push(`Fila ${rowIndex}: Código de barras "${barcode}" debe tener mínimo 6 dígitos numéricos`);
-    } else if (existingBarcodes.has(barcode)) {
-      errs.push(`Fila ${rowIndex}: Código de barras "${barcode}" ya está en uso`);
-    }
-  }
-
-  return errs;
-};
+import {
+  COLUMNS,
+  safeStr,
+  findColumnIndex,
+  parseDatasetRow,
+  validateRow,
+  transformRowToItem,
+  getOfficialSampleDataset,
+  validateDatasetHeaders,
+} from '../../utils/importDatasetUtils';
 
 const ImportDatasetPanel = ({ onClose }) => {
   const { theme } = useTheme();
   const ds = useDS();
-  const { login, user } = useAuth();
-  const { lotes, productos, almacenes, bulkImport } = useInventario();
+  const { verifyPassword, user } = useAuth();
+  const { can, isGlobalScope, effectiveSucursalId } = usePermission();
+  const { lotes, productos, servicios, almacenes, bulkImport } = useInventario();
+  const allowedAlmacenes = almacenes.filter(a => isGlobalScope || String(a.sucursalId) === String(effectiveSucursalId));
+  const allowedLotes = lotes.filter(l => allowedAlmacenes.some(a => String(a.id) === String(l.almacenId)));
+  const canImport = can('inventario', 'CREAR');
 
   const [step, setStep] = useState('upload'); // 'upload' | 'preview'
   const [rows, setRows] = useState([]);
@@ -166,98 +47,35 @@ const ImportDatasetPanel = ({ onClose }) => {
   const fileRef = useRef(null);
 
   const existingBarcodes = new Set(
-    productos.flatMap(p => [
+    [...productos, ...servicios].flatMap(p => [
       p.codigoBarras ? String(p.codigoBarras) : null,
-      ...(p.variantes || []).map(v => v.barcode ? String(v.barcode) : null),
+      ...(p.variantes || []).map(v => (v.barcode ? String(v.barcode) : null)),
     ]).filter(Boolean)
   );
 
-  // ── Download Sample Excel Template ────────────────────────────
+  // ── Download Official Excel Template v1.1 ──────────────────────
   const handleDownloadTemplate = () => {
-    const templateHeaders = [
-      'Lote', 'Almacen', 'Nombre', 'Tipo', 'UNIDAD_MEDIDA',
-      'FAMILIA', 'CATEGORIA', 'SUBCATEGORIA', 'TALLA', 'COLOR',
-      'Precio', 'Costo', 'Cod Barras', 'Stock', 'Descripción',
-    ];
+    const activeLote = allowedLotes.find(l => l.estado === 'Activo');
+    const activeLoteName = activeLote?.nombre || 'CREAR LOTE ACTIVO';
+    const activeAlmacenName = allowedAlmacenes.find(a => String(a.id) === String(activeLote?.almacenId))?.nombre || 'CREAR ALMACÉN';
 
-    const activeLoteName = lotes.find(l => l.estado === 'Activo')?.nombre || 'Lote Apertura 2025';
-    const activeAlmacenName = almacenes[0]?.nombre || 'Almacén Central Principal';
+    const { headers, sampleRows } = getOfficialSampleDataset(activeLoteName, activeAlmacenName);
 
-    const sampleRows = [
-      {
-        'Lote': activeLoteName,
-        'Almacen': activeAlmacenName,
-        'Nombre': 'Polo Jersey Clásico Algodón',
-        'Tipo': 'Producto',
-        'UNIDAD_MEDIDA': 'NIU',
-        'FAMILIA': 'Textil y Moda',
-        'CATEGORIA': 'Polos',
-        'SUBCATEGORIA': 'Manga Corta',
-        'TALLA': 'M',
-        'COLOR': 'Negro',
-        'Precio': 39.90,
-        'Costo': 18.00,
-        'Cod Barras': '775900000001',
-        'Stock': 40,
-        'Descripción': 'Polo 100% algodón peinado nacional',
-      },
-      {
-        'Lote': activeLoteName,
-        'Almacen': activeAlmacenName,
-        'Nombre': 'Hilado de Cono Industrial',
-        'Tipo': 'Producto',
-        'UNIDAD_MEDIDA': 'KGM',
-        'FAMILIA': 'Insumos y Materiales',
-        'CATEGORIA': 'Avíos y Fornituras',
-        'SUBCATEGORIA': 'Hilos 40/2',
-        'TALLA': '',
-        'COLOR': 'Blanco Crudo',
-        'Precio': 44.00,
-        'Costo': 21.00,
-        'Cod Barras': '775900000002',
-        'Stock': 85.500,
-        'Descripción': 'Cono pesado en báscula digital con decimales',
-      },
-      {
-        'Lote': activeLoteName,
-        'Almacen': activeAlmacenName,
-        'Nombre': 'Tela Algodón Pima 50/1',
-        'Tipo': 'Producto',
-        'UNIDAD_MEDIDA': 'MTR',
-        'FAMILIA': 'Insumos y Materiales',
-        'CATEGORIA': 'Telas',
-        'SUBCATEGORIA': 'Algodón Jersey 30/1',
-        'TALLA': '',
-        'COLOR': 'Azul Marino',
-        'Precio': 29.50,
-        'Costo': 14.20,
-        'Cod Barras': '775900000003',
-        'Stock': 125.750,
-        'Descripción': 'Rollo métrico vendido al corte fraccionado',
-      },
-      {
-        'Lote': '',
-        'Almacen': '',
-        'Nombre': 'Servicio de Estampado Serigráfico Textil',
-        'Tipo': 'Servicio',
-        'UNIDAD_MEDIDA': 'ZZ',
-        'FAMILIA': 'Servicios',
-        'CATEGORIA': 'Servicios Textiles',
-        'SUBCATEGORIA': '',
-        'TALLA': '',
-        'COLOR': '',
-        'Precio': 12.00,
-        'Costo': 0,
-        'Cod Barras': '',
-        'Stock': '',
-        'Descripción': 'Servicio operativo sin control de kardex físico',
-      },
-    ];
-
-    const ws = XLSX.utils.json_to_sheet(sampleRows, { header: templateHeaders });
+    const ws = XLSX.utils.json_to_sheet(sampleRows, { header: headers });
+    ws['!cols'] = headers.map(header => ({ wch: ['NOMBRE', 'IMAGEN_URL', 'DESCRIPCION'].includes(header) ? 45 : 24 }));
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Plantilla ERSOFT');
-    XLSX.writeFile(wb, 'Plantilla_Importacion_ERSOFT.xlsx');
+    XLSX.utils.book_append_sheet(wb, ws, 'Plantilla ERSOFT v1.1');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['ERSOFT v1.1 — Instrucciones'],
+      ['Mantén las 14 columnas de la primera hoja. Una fila por producto o servicio.'],
+      ['Productos: LOTES y ALMACEN deben coincidir con un lote activo de tu sucursal.'],
+      ['Variantes: se configuran manualmente desde Editar producto después de importar.'],
+      ['Servicios: deja LOTES, ALMACEN y STOCK vacíos; usa UNIDAD_MEDIDA ZZ.'],
+      ['NIU usa stock entero; KGM, MTR y LTR admiten decimales. Usa punto decimal.'],
+      ['COD_BARRAS: formato Texto para conservar ceros iniciales. No repitas códigos.'],
+      ['El stock importado es INVENTARIO_INICIAL, no una venta.'],
+    ]), 'Instrucciones');
+    XLSX.writeFile(wb, 'Plantilla_Importacion_ERSOFT_v1.1.xlsx');
   };
 
   const parseFile = (file) => {
@@ -265,7 +83,7 @@ const ImportDatasetPanel = ({ onClose }) => {
     reader.onload = (e) => {
       try {
         const data = new Uint8Array(e.target.result);
-        const wb = XLSX.read(data, { type: 'array', cellDates: true });
+        const wb = XLSX.read(data, { type: 'array', cellDates: true, raw: true });
         const sheet = wb.Sheets[wb.SheetNames[0]];
         const raw = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', raw: true });
 
@@ -274,61 +92,23 @@ const ImportDatasetPanel = ({ onClose }) => {
           return;
         }
 
-        const headerRow = raw[0].map(h => safeStr(h).toLowerCase());
-        const findColIdx = (aliases) => {
-          for (const alias of aliases) {
-            const idx = headerRow.findIndex(h => h === alias.toLowerCase() || h.replace(/[\s_-]/g, '') === alias.toLowerCase().replace(/[\s_-]/g, ''));
-            if (idx !== -1) return idx;
-          }
-          return -1;
-        };
-
-        const colIndices = {
-          Lote: findColIdx(['Lote']),
-          Almacen: findColIdx(['Almacen', 'Almacén']),
-          Nombre: findColIdx(['Nombre', 'Item', 'Producto']),
-          Tipo: findColIdx(['Tipo']),
-          UNIDAD_MEDIDA: findColIdx(['UNIDAD_MEDIDA', 'Unidad_Medida', 'UM', 'Unidad Medida', 'Unidad']),
-          FAMILIA: findColIdx(['FAMILIA', 'Familia']),
-          CATEGORIA: findColIdx(['CATEGORIA', 'Categoria', 'categoría', 'Categoría']),
-          SUBCATEGORIA: findColIdx(['SUBCATEGORIA', 'Subcategoria', 'Subcategoría']),
-          TALLA: findColIdx(['TALLA', 'Talla', 'Size']),
-          COLOR: findColIdx(['COLOR', 'Color']),
-          Precio: findColIdx(['Precio', 'Precio Venta', 'Precio Unitario']),
-          Costo: findColIdx(['Costo', 'Costo Compra', 'Costo Unitario']),
-          'Cod Barras': findColIdx(['Cod Barras', 'Codigo Barras', 'Código de Barras', 'Barcode']),
-          Stock: findColIdx(['Stock', 'Cantidad']),
-          Descripción: findColIdx(['Descripción', 'Descripcion', 'Notas']),
-          Dsct: findColIdx(['Dsct', 'Descuento']),
-          'Tipo Dsct': findColIdx(['Tipo Dsct']),
-          'Valor Dsct': findColIdx(['Valor Dsct']),
-          'Vig Inicio': findColIdx(['Vig Inicio']),
-          'Vig Fin': findColIdx(['Vig Fin']),
-          'Imagen url': findColIdx(['Imagen url', 'Imagen']),
-        };
+        const headerRow = raw[0].map(h => safeStr(h));
+        const colIndices = {};
+        COLUMNS.forEach(col => {
+          colIndices[col] = findColumnIndex(headerRow, col);
+        });
 
         const dataRows = raw.slice(1).filter(r => r.some(c => c !== '' && c != null));
-        const parsed = dataRows.map(r => {
-          const obj = {};
-          COLUMNS.forEach((col, defaultIdx) => {
-            const resolvedIdx = colIndices[col] !== -1 ? colIndices[col] : defaultIdx;
-            const rawVal = r[resolvedIdx] != null ? r[resolvedIdx] : '';
-            if (col === 'Vig Inicio' || col === 'Vig Fin') {
-              obj[col] = parseExcelDate(rawVal);
-            } else {
-              obj[col] = rawVal !== '' && rawVal != null ? String(rawVal).trim() : '';
-            }
-          });
-          return obj;
-        });
+        const parsed = dataRows.map(r => parseDatasetRow(r, colIndices));
 
         // Validate all rows
         const seenBarcodes = new Set(existingBarcodes);
-        const allErrors = [];
+        const allErrors = validateDatasetHeaders(headerRow);
+        if (!parsed.length) allErrors.push('El archivo no contiene registros.');
         parsed.forEach((row, idx) => {
-          const errs = validateRow(row, idx + 2, lotes, seenBarcodes);
+          const errs = validateRow(row, idx + 2, allowedLotes, seenBarcodes, allowedAlmacenes);
           if (errs.length > 0) allErrors.push(...errs);
-          const bc = safeStr(row['Cod Barras']);
+          const bc = safeStr(row['COD_BARRAS']);
           if (bc && /^\d{6,}$/.test(bc)) seenBarcodes.add(bc);
         });
 
@@ -336,7 +116,7 @@ const ImportDatasetPanel = ({ onClose }) => {
         setRowErrors(allErrors);
         setStep('preview');
         setSearch('');
-      } catch (err) {
+      } catch {
         alert('Error al leer el archivo. Asegúrate de que sea un CSV o XLSX válido.');
       }
     };
@@ -356,88 +136,41 @@ const ImportDatasetPanel = ({ onClose }) => {
     const file = e.dataTransfer.files[0];
     if (!file) return;
     const ext = file.name.split('.').pop().toLowerCase();
-    if (!['csv', 'xlsx', 'xls'].includes(ext)) { alert('Solo se aceptan archivos CSV o XLSX.'); return; }
+    if (!['csv', 'xlsx', 'xls'].includes(ext)) {
+      alert('Solo se aceptan archivos CSV o XLSX.');
+      return;
+    }
     setFileName(file.name);
     parseFile(file);
   };
 
   const handlePwdConfirm = () => {
-    const r = login(user?.username || 'master', pwd);
-    if (!r.success) { setPwdError('Contraseña incorrecta'); return; }
+    if (!canImport || rowErrors.length || !rows.length) return;
+    const authOk = verifyPassword(pwd);
 
-    const items = rows.map(row => {
-      const tipo = safeStr(row['Tipo']).charAt(0).toUpperCase() + safeStr(row['Tipo']).slice(1).toLowerCase();
-      const lote = lotes.find(l => l.nombre.trim().toLowerCase() === safeStr(row['Lote']).toLowerCase() && l.estado === 'Activo');
+    if (!authOk) {
+      setPwdError('Contraseña incorrecta');
+      return;
+    }
 
-      const rawUM = safeStr(row['UNIDAD_MEDIDA'] || row['UM']).toUpperCase();
-      let unidadMedida = 'NIU';
-      if (['KGM', 'KILOGRAMO'].includes(rawUM)) unidadMedida = 'KGM';
-      else if (['MTR', 'METRO'].includes(rawUM)) unidadMedida = 'MTR';
-      else if (['LTR', 'LITRO'].includes(rawUM)) unidadMedida = 'LTR';
-      else if (['ZZ'].includes(rawUM) || tipo === 'Servicio') unidadMedida = 'ZZ';
-      else if (['NIU', 'UNIDAD'].includes(rawUM)) unidadMedida = 'NIU';
-
-      const isDecimal = DECIMAL_UMS.has(unidadMedida);
-
-      const almacenNombre = safeStr(row['Almacen']);
-      const resolvedAlmacen = almacenNombre
-        ? almacenes.find(a => a.nombre.trim().toLowerCase() === almacenNombre.toLowerCase())
-        : null;
-
-      const familia = safeStr(row['FAMILIA']);
-      const categoria = safeStr(row['CATEGORIA'] || row['categoría']);
-      const subcategoria = safeStr(row['SUBCATEGORIA']);
-      const talla = safeStr(row['TALLA']);
-      const color = safeStr(row['COLOR']);
-
-      const cats = [categoria, familia].filter(Boolean);
-
-      const hasVariantInfo = Boolean(talla || color);
-      const stockVal = isDecimal
-        ? (parseFloat(safeStr(row['Stock'])) || 0.001)
-        : (parseInt(safeStr(row['Stock']), 10) || 1);
-
-      return {
-        tipo,
-        nombre: safeStr(row['Nombre']),
-        precio: parseFloat(safeStr(row['Precio'])) || 0,
-        costo: parseFloat(safeStr(row['Costo'])) || 0,
-        unidadMedida,
-        permite_decimales: isDecimal,
-        familia: familia || 'Textil y Moda',
-        categoria: categoria || 'General',
-        subcategoria: subcategoria || '',
-        talla: talla || null,
-        color: color || null,
-        tipoProducto: hasVariantInfo ? 'VARIANTES' : 'ESTANDAR',
-        variantes: hasVariantInfo ? [
-          {
-            id: `var-imp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-            sku: safeStr(row['Cod Barras']) || `SKU-${talla || 'U'}-${color || 'U'}`,
-            barcode: safeStr(row['Cod Barras']) || null,
-            talla: talla || 'Estándar',
-            color: color || 'Único',
-            stock: stockVal,
-            precio: parseFloat(safeStr(row['Precio'])) || 0,
-            costo: parseFloat(safeStr(row['Costo'])) || 0,
-            loteId: lote?.id || null,
-          },
-        ] : [],
-        codigoDsct: safeStr(row['Dsct']) || '',
-        tipoDsct: safeStr(row['Tipo Dsct']) || 'PEN',
-        valorDsct: safeStr(row['Valor Dsct']) ? parseInt(safeStr(row['Valor Dsct']), 10) : null,
-        codigoBarras: safeStr(row['Cod Barras']) || null,
-        vigenciaDesde: parseExcelDate(row['Vig Inicio']),
-        vigenciaHasta: parseExcelDate(row['Vig Fin']),
-        categorias: cats,
-        imagen: safeStr(row['Imagen url']) || null,
-        stock: tipo === 'Producto' ? stockVal : undefined,
-        ventas_acumuladas: 0,
-        descripcion: safeStr(row['Descripción']) || '',
-        loteId: lote?.id || null,
-        almacenId: resolvedAlmacen?.id || lote?.almacenId || 101,
-      };
+    const seen = new Set(existingBarcodes);
+    const errors = rows.flatMap((row, index) => {
+      const result = validateRow(row, index + 2, allowedLotes, seen, allowedAlmacenes);
+      if (row.COD_BARRAS) seen.add(row.COD_BARRAS);
+      return result;
     });
+    if (errors.length) {
+      setRowErrors(errors);
+      setShowPwdModal(false);
+      return;
+    }
+    const items = rows.map(row =>
+      transformRowToItem(row, {
+        lotes: allowedLotes,
+        almacenes: allowedAlmacenes,
+        defaultSucursalId: user?.sucursal_id || user?.sucursalId || '1',
+      })
+    );
 
     bulkImport(items);
     setShowPwdModal(false);
@@ -445,7 +178,7 @@ const ImportDatasetPanel = ({ onClose }) => {
   };
 
   const filtered = rows
-    .filter(r => !search || safeStr(r['Nombre']).toLowerCase().includes(search.toLowerCase()))
+    .filter(r => !search || safeStr(r['NOMBRE']).toLowerCase().includes(search.toLowerCase()))
     .slice(0, 20);
 
   const hasErrors = rowErrors.length > 0;
@@ -457,9 +190,11 @@ const ImportDatasetPanel = ({ onClose }) => {
         <div className={`flex items-center justify-between px-5 py-4 border-b ${theme === 'dark' ? 'border-gray-700' : 'border-gray-200'}`}>
           <div className="flex items-center gap-2">
             <FaFileExcel className="text-green-600" size={18} />
-            <h2 className={`font-bold text-base italic ${ds.text}`}>Importar Dataset Masivo</h2>
+            <h2 className={`font-bold text-base italic ${ds.text}`}>Importar Dataset Masivo (v1.1)</h2>
           </div>
-          <button onClick={onClose} className="text-gray-400 hover:text-red-400"><FaTimes /></button>
+          <button onClick={onClose} className="text-gray-400 hover:text-red-400">
+            <FaTimes />
+          </button>
         </div>
 
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
@@ -474,7 +209,7 @@ const ImportDatasetPanel = ({ onClose }) => {
                   <div>
                     <h4 className={`font-bold text-xs ${ds.text}`}>Plantilla Oficial ERSOFT v1.1</h4>
                     <p className={`text-[11px] ${ds.muted}`}>
-                      Incluye columnas de Familia, Categoría, Subcategoría, Talla, Color y Unidades SUNAT (NIU, KGM, MTR, ZZ).
+                      14 columnas para productos y servicios, clasificación, unidades de medida e imagen por URL. Los productos se importan como estándar; las variantes se configuran manualmente desde Editar producto.
                     </p>
                   </div>
                 </div>
@@ -485,19 +220,22 @@ const ImportDatasetPanel = ({ onClose }) => {
                   onClick={handleDownloadTemplate}
                   className="bg-emerald-600! hover:bg-emerald-500! text-white! shrink-0 font-bold"
                 >
-                  Descargar Excel
+                  Descargar Excel v1.1
                 </Btn>
               </div>
 
               <p className={`text-xs ${ds.muted}`}>
-                Arrastra o selecciona tu archivo <strong>CSV</strong> o <strong>XLSX</strong>. Se generará automáticamente el movimiento de <strong>INVENTARIO_INICIAL</strong> en el Kardex oficial valorizado.
+                Arrastra o selecciona tu archivo <strong>CSV</strong> o <strong>XLSX</strong>. Los productos con stock generarán automáticamente el movimiento de <strong>INVENTARIO_INICIAL</strong> en el Kardex valorizado (RN-01). Los servicios no requieren lote ni almacén (RN-05).
               </p>
 
               {/* Supported Columns Guide */}
-              <div className={`text-[11px] rounded-xl p-3 font-mono overflow-x-auto ${
-                theme === 'dark' ? 'bg-gray-800 text-gray-300' : 'bg-gray-100 text-gray-600'
-              }`}>
-                {COLUMNS.slice(0, 15).join(' | ')}
+              <div className="space-y-1">
+                <span className={`text-[10px] font-bold uppercase tracking-wider ${ds.muted}`}>Columnas Soportadas (v1.1):</span>
+                <div className={`text-[10.5px] rounded-xl p-3 font-mono overflow-x-auto whitespace-nowrap ${
+                  theme === 'dark' ? 'bg-gray-800 text-gray-300' : 'bg-gray-100 text-gray-600'
+                }`}>
+                  {COLUMNS.join(' | ')}
+                </div>
               </div>
 
               {/* Drop Zone */}
@@ -525,7 +263,12 @@ const ImportDatasetPanel = ({ onClose }) => {
                   📄 {fileName} — <strong>{rows.length}</strong> registros encontrados
                 </span>
                 <button
-                  onClick={() => { setStep('upload'); setRows([]); setRowErrors([]); setFileName(''); }}
+                  onClick={() => {
+                    setStep('upload');
+                    setRows([]);
+                    setRowErrors([]);
+                    setFileName('');
+                  }}
                   className="text-xs text-yellow-500 hover:underline font-bold"
                 >
                   Cambiar archivo
@@ -553,26 +296,59 @@ const ImportDatasetPanel = ({ onClose }) => {
                       <th className="px-2 py-1.5 text-left">U.M.</th>
                       <th className="px-2 py-1.5 text-left">Familia</th>
                       <th className="px-2 py-1.5 text-left">Categoría</th>
-                      <th className="px-2 py-1.5 text-left">Talla/Color</th>
+                      <th className="px-2 py-1.5 text-left">Subcategoría</th>
+                      <th className="px-2 py-1.5 text-left">Lote / Almacén</th>
                       <th className="px-2 py-1.5 text-right">Precio</th>
                       <th className="px-2 py-1.5 text-right">Costo</th>
                       <th className="px-2 py-1.5 text-right">Stock</th>
+                      <th className="px-2 py-1.5 text-center">Imagen</th>
                     </tr>
                   </thead>
                   <tbody>
                     {filtered.map((row, i) => (
                       <tr key={i} className={`border-t ${theme === 'dark' ? 'border-gray-700/60' : 'border-gray-100'}`}>
-                        <td className="px-2 py-1 font-semibold truncate max-w-[150px]">{row['Nombre']}</td>
-                        <td className="px-2 py-1">{row['Tipo']}</td>
-                        <td className="px-2 py-1 font-mono font-bold text-amber-500">{row['UNIDAD_MEDIDA'] || row['UM'] || 'NIU'}</td>
-                        <td className="px-2 py-1 text-gray-400">{row['FAMILIA'] || '—'}</td>
-                        <td className="px-2 py-1 text-gray-400">{row['CATEGORIA'] || row['categoría'] || '—'}</td>
-                        <td className="px-2 py-1 text-gray-400">
-                          {row['TALLA'] || row['COLOR'] ? `${row['TALLA'] || '-'} / ${row['COLOR'] || '-'}` : '—'}
+                        <td className="px-2 py-1 font-semibold truncate max-w-[150px]">{row['NOMBRE']}</td>
+                        <td className="px-2 py-1">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              row['TIPO']?.toLowerCase() === 'servicio'
+                                ? 'bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300'
+                                : 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300'
+                            }`}
+                          >
+                            {row['TIPO']}
+                          </span>
                         </td>
-                        <td className="px-2 py-1 text-right">S/. {parseFloat(row['Precio'] || 0).toFixed(2)}</td>
-                        <td className="px-2 py-1 text-right text-gray-400">S/. {parseFloat(row['Costo'] || 0).toFixed(2)}</td>
-                        <td className="px-2 py-1 text-right font-bold text-green-500">{row['Stock'] || '—'}</td>
+                        <td className="px-2 py-1 font-mono font-bold text-amber-500">
+                          {row['UNIDAD_MEDIDA'] || (row['TIPO']?.toLowerCase() === 'servicio' ? 'ZZ' : 'NIU')}
+                        </td>
+                        <td className="px-2 py-1 text-gray-400">{row['FAMILIA'] || '—'}</td>
+                        <td className="px-2 py-1 text-gray-400">{row['CATEGORIA'] || '—'}</td>
+                        <td className="px-2 py-1 text-gray-400">
+                          {row['SUBCATEGORIA'] || '—'}
+                        </td>
+                        <td className="px-2 py-1">{row['LOTES'] || '—'} / {row['ALMACEN'] || '—'}</td>
+                        <td className="px-2 py-1 text-right">S/. {parseFloat(row['PRECIO_VENTA'] || 0).toFixed(2)}</td>
+                        <td className="px-2 py-1 text-right text-gray-400">
+                          {row['COSTO_UNI'] !== '' ? `S/. ${parseFloat(row['COSTO_UNI'] || 0).toFixed(2)}` : '—'}
+                        </td>
+                        <td className="px-2 py-1 text-right font-bold text-green-500">
+                          {row['TIPO']?.toLowerCase() === 'servicio' ? '— (Servicio)' : (row['STOCK'] || '0')}
+                        </td>
+                        <td className="px-2 py-1 text-center">
+                          {row['IMAGEN_URL'] ? (
+                            <img
+                              src={row['IMAGEN_URL']}
+                              alt="preview"
+                              className="w-6 h-6 object-cover rounded-md mx-auto inline-block border border-gray-300 dark:border-gray-600"
+                              onError={(e) => {
+                                e.target.style.display = 'none';
+                              }}
+                            />
+                          ) : (
+                            <span className="text-gray-400 text-[10px]">—</span>
+                          )}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -601,22 +377,24 @@ const ImportDatasetPanel = ({ onClose }) => {
                 }`}>
                   <FaCheckCircle className="text-green-500 shrink-0" size={16} />
                   <p className="font-semibold text-green-500 text-xs">
-                    Dataset validado con éxito. Se crearán los productos y los asientos iniciales en el Kardex valorizado.
+                    Dataset validado con éxito. Se crearán los productos y servicios en el catálogo, y los asientos iniciales en el Kardex valorizado para productos con stock.
                   </p>
                 </div>
               )}
 
               {/* Action Buttons */}
               <div className="flex gap-3 pt-2">
-                <Btn variant="secondary" fullWidth onClick={onClose}>Cancelar</Btn>
+                <Btn variant="secondary" fullWidth onClick={onClose}>
+                  Cancelar
+                </Btn>
                 <Btn
                   variant="primary"
                   fullWidth
-                  disabled={hasErrors}
+                  disabled={hasErrors || !canImport || !rows.length}
                   onClick={() => !hasErrors && setShowPwdModal(true)}
                   className="bg-yellow-500! text-black! hover:bg-yellow-400! font-bold"
                 >
-                  Importar y Asentar en Kardex
+                  Importar Dataset
                 </Btn>
               </div>
             </>
@@ -636,16 +414,35 @@ const ImportDatasetPanel = ({ onClose }) => {
             <input
               type="password"
               value={pwd}
-              onChange={e => { setPwd(e.target.value); setPwdError(''); }}
+              onChange={e => {
+                setPwd(e.target.value);
+                setPwdError('');
+              }}
               placeholder="Tu contraseña"
               autoFocus
               className={`w-full px-3 py-2 border rounded-xl text-xs outline-none focus:ring-2 focus:ring-yellow-500 ${ds.inputCls}`}
             />
             <div className="flex gap-2">
-              <Btn variant="secondary" size="sm" fullWidth onClick={() => { setShowPwdModal(false); setPwd(''); setPwdError(''); }}>
+              <Btn
+                variant="secondary"
+                size="sm"
+                fullWidth
+                onClick={() => {
+                  setShowPwdModal(false);
+                  setPwd('');
+                  setPwdError('');
+                }}
+              >
                 Cancelar
               </Btn>
-              <Btn variant="primary" size="sm" fullWidth onClick={handlePwdConfirm} className="bg-yellow-500! text-black! font-bold">
+              <Btn
+                variant="primary"
+                size="sm"
+                fullWidth
+                onClick={handlePwdConfirm}
+                disabled={!canImport || hasErrors || !rows.length}
+                className="bg-yellow-500! text-black! font-bold"
+              >
                 Confirmar
               </Btn>
             </div>
@@ -657,4 +454,3 @@ const ImportDatasetPanel = ({ onClose }) => {
 };
 
 export default ImportDatasetPanel;
-

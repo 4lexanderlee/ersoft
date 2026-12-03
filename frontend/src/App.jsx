@@ -14,6 +14,7 @@ import Principal from './pages/Principal';
 import Perfil from './pages/Perfil';
 import Inventario from './pages/Inventario';
 import Lotes from './pages/Lotes';
+import Transpasos from './pages/Transpasos';
 import Ventas from './pages/Ventas';
 import TBF from './pages/TBF';
 import Graficos from './pages/Graficos';
@@ -93,12 +94,18 @@ function AppRoutes() {
         <Route path="inventario/:seccion" element={<ModuleProtectedRoute moduleKey="inventario"><Inventario /></ModuleProtectedRoute>} />
         <Route path="kardex" element={<Navigate to="/inventario/kardex" replace />} />
         <Route path="lotes" element={<Navigate to="/inventario/lotes" replace />} />
+        <Route path="transpasos" element={<ModuleProtectedRoute moduleKey="transpasos"><Transpasos /></ModuleProtectedRoute>} />
         <Route path="promociones" element={<ModuleProtectedRoute moduleKey="promociones"><Promociones /></ModuleProtectedRoute>} />
         <Route path="caja" element={<ModuleProtectedRoute moduleKey="caja"><Caja /></ModuleProtectedRoute>} />
         
-        <Route path="tesoreria" element={<ModuleProtectedRoute moduleKey="rendiciones_cxc_cxp"><Rendiciones /></ModuleProtectedRoute>} />
-        <Route path="rendiciones" element={<Navigate to="/tesoreria" replace />} />
-        <Route path="finanzas/estado-resultados" element={<Navigate to="/graficos" replace />} />
+        <Route path="tesoreria" element={<Navigate to="/tesoreria/cuentas-por-cobrar" replace />} />
+        <Route path="tesoreria/:seccion" element={<ModuleProtectedRoute moduleKey="rendiciones_cxc_cxp"><Rendiciones /></ModuleProtectedRoute>} />
+        <Route path="rendiciones" element={<Navigate to="/tesoreria/rendiciones-gasto" replace />} />
+        <Route path="finanzas/estado-resultados" element={<Navigate to="/tesoreria/estado-resultados" replace />} />
+        <Route path="finanzas/estado-resultados/:viewMode" element={<Navigate to="/tesoreria/estado-resultados" replace />} />
+        <Route path="pyl" element={<Navigate to="/tesoreria/estado-resultados" replace />} />
+        <Route path="p-and-l" element={<Navigate to="/tesoreria/estado-resultados" replace />} />
+        <Route path="estado-resultados" element={<Navigate to="/tesoreria/estado-resultados" replace />} />
         <Route path="crm" element={<ModuleProtectedRoute moduleKey="crm"><CRM /></ModuleProtectedRoute>} />
         <Route path="calendario" element={<ModuleProtectedRoute moduleKey="calendario"><Calendario /></ModuleProtectedRoute>} />
         <Route path="usuarios" element={<Navigate to="/empresa/usuarios" replace />} />

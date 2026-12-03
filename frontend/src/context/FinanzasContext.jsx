@@ -1,10 +1,15 @@
 /* eslint-disable react-refresh/only-export-components */
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { logAuditAction } from '../data/simulatedAudit';
 import { useAuth } from './AuthContext';
 import { usePermission } from '../hooks/usePermission';
 import { isOpenCashSession, findCashSession, canUseCashSession } from '../utils/cashSession';
 import { todayLima } from '../utils/businessData';
+import {
+  STORAGE_KEYS, buildSeedLedger, createAccount, updateAccount, applyMovement, applyTransfer,
+  toggleConciliacion, calcularLiquidez, totalesPendientes, cuentaAtiendeSucursal,
+  calcularEfectivoDepositable, round2,
+} from '../utils/treasuryLedger';
 
 const FinanzasContext = createContext();
 
@@ -322,6 +327,17 @@ const DEFAULT_RENDICIONES_GASTOS = [
   }
 ];
 
+// ── Libro Mayor de Liquidez (cuentas financieras + Kardex de Tesorería) ─────────
+const loadLedger = () => {
+  const cuentas = load(STORAGE_KEYS.cuentas, null);
+  const movimientos = load(STORAGE_KEYS.movimientos, null);
+  if (Array.isArray(cuentas) && Array.isArray(movimientos)) return { cuentas, movimientos };
+  const seed = buildSeedLedger(load('ersoft_balances_iniciales', DEFAULT_BALANCES_INICIALES));
+  save(STORAGE_KEYS.cuentas, seed.cuentas);
+  save(STORAGE_KEYS.movimientos, seed.movimientos);
+  return seed;
+};
+
 export const FinanzasProvider = ({ children }) => {
   const { user } = useAuth();
   const { can, isGlobalScope, effectiveSucursalId } = usePermission();
@@ -375,16 +391,23 @@ export const FinanzasProvider = ({ children }) => {
   const activeTerminal = realTerminal;
 
   const currentBranchId = String(effectiveSucursalId ?? '1');
-  const getActiveCajaByBranch = (branchId) => findCashSession(cajaSesiones, branchId);
-  const activeBranchCajaSesion = getActiveCajaByBranch(currentBranchId);
-  const isCajaBlockedForCurrentUser = (branchId) => ({
-    blocked: !ownsPOSLock || !canUseCashSession(getActiveCajaByBranch(branchId), user, activeTerminal, branchId),
-  });
-  const isTerminalBlocked = Boolean(activeBranchCajaSesion && isCajaBlockedForCurrentUser(currentBranchId).blocked);
+  const getActiveCajaByBranch = (branchId, u = user) => findCashSession(cajaSesiones, branchId, u?.id);
+  const activeBranchCajaSesion = getActiveCajaByBranch(currentBranchId, user);
+  const isCajaBlockedForCurrentUser = (branchId, u = user) => {
+    const session = getActiveCajaByBranch(branchId, u);
+    if (!session) return { blocked: false, noSession: true };
+    return {
+      blocked: !ownsPOSLock || !canUseCashSession(session, u, activeTerminal, branchId),
+    };
+  };
+  const isTerminalBlocked = Boolean(activeBranchCajaSesion && isCajaBlockedForCurrentUser(currentBranchId, user).blocked);
   const canOperatePOS = Boolean(can('ventas_caja', 'CREAR') && activeBranchCajaSesion && !isTerminalBlocked);
-  const assertCanOperatePOS = (branchId) => {
-    const session = findCashSession(load('ersoft_caja_sesiones', []), branchId);
-    if (!can('ventas_caja', 'CREAR') || !ownsPOSLock || !canUseCashSession(session, user, activeTerminal, branchId)) {
+  const assertCanOperatePOS = (branchId, u = user) => {
+    const session = findCashSession(load('ersoft_caja_sesiones', []), branchId, u?.id);
+    if (!session) {
+      throw new Error('Abre tu turno de caja antes de realizar una venta.');
+    }
+    if (!can('ventas_caja', 'CREAR') || !ownsPOSLock || !canUseCashSession(session, u, activeTerminal, branchId)) {
       throw new Error('Abre tu caja en esta terminal y cierra la otra pestaña operativa antes de vender.');
     }
     return session;
@@ -445,6 +468,174 @@ export const FinanzasProvider = ({ children }) => {
   // ── 3. Rendiciones de Gastos Operativos ────────────────────────────
   const [rendicionesGastos, setRendicionesGastos] = useState(() =>
     load('ersoft_rendiciones_gastos', DEFAULT_RENDICIONES_GASTOS)
+  );
+
+  // ── 4. Tesorería: Cuentas Financieras y Kardex de Tesorería ────────
+  const [ledger, setLedger] = useState(() => loadLedger());
+
+  const commitLedger = (next) => {
+    save(STORAGE_KEYS.cuentas, next.cuentas);
+    save(STORAGE_KEYS.movimientos, next.movimientos);
+    setLedger(next);
+  };
+
+  const ledgerCtx = () => ({
+    usuario_id: user?.id ?? null,
+    usuario_nombre: user?.name || user?.username || 'Usuario',
+    now: new Date().toISOString(),
+  });
+
+  const auditTesoreria = ({ tipoAccion, descripcion, sucursalId, datosPrevios = null, datosNuevos = {} }) => logAuditAction({
+    usuario: user?.name || user?.username || 'Usuario',
+    sucursalId: sucursalId ?? '1',
+    modulo: 'TESORERIA',
+    tipoAccion,
+    descripcion,
+    datosPrevios,
+    datosNuevos,
+  });
+
+  const requireCuentaAccess = (action, cuenta) => {
+    if (!can('cuentas_financieras', action)) throw new Error('No tienes permiso para esta operación de tesorería.');
+    if (!isGlobalScope && (cuenta?.es_corporativa || String(cuenta?.sucursal_id) !== String(effectiveSucursalId))) {
+      throw new Error('Solo puedes operar cuentas de tu sucursal.');
+    }
+  };
+
+  /** Cuentas activas que pueden atender un documento de la sucursal (y moneda) indicadas. */
+  const getCuentasDisponibles = (sucursalId, moneda = 'PEN') => ledger.cuentas
+    .filter((c) => c.moneda === moneda && cuentaAtiendeSucursal(c, sucursalId, isGlobalScope));
+
+  const crearCuentaFinanciera = (data) => {
+    if (!can('cuentas_financieras', 'CREAR')) throw new Error('No tienes permiso para crear cuentas financieras.');
+    const payload = { ...data };
+    if (!isGlobalScope) {
+      if (payload.es_corporativa) throw new Error('Solo MASTER puede crear cuentas corporativas.');
+      payload.sucursal_id = effectiveSucursalId;
+    }
+    const current = loadLedger();
+    const result = createAccount(current, payload, ledgerCtx());
+    commitLedger(result.state);
+    auditTesoreria({
+      tipoAccion: 'CREAR',
+      sucursalId: result.cuenta.sucursal_id ?? '1',
+      descripcion: `Creación de cuenta financiera ${result.cuenta.nombre} (${result.cuenta.tipo_cuenta}) con saldo inicial ${result.cuenta.saldo_inicial.toFixed(2)} ${result.cuenta.moneda}${result.cuenta.es_corporativa ? ' [Corporativa]' : ''}`,
+      datosNuevos: result.cuenta,
+    });
+    return result.cuenta;
+  };
+
+  const actualizarCuentaFinanciera = (id, patch) => {
+    const current = loadLedger();
+    const existing = current.cuentas.find((c) => String(c.id) === String(id));
+    requireCuentaAccess('CREAR', existing);
+    const result = updateAccount(current, id, patch);
+    commitLedger(result.state);
+    auditTesoreria({
+      tipoAccion: 'EDITAR',
+      sucursalId: result.cuenta.sucursal_id ?? '1',
+      descripcion: `Actualización de cuenta financiera ${result.cuenta.nombre}${patch.activa === undefined ? '' : ` (${result.cuenta.activa ? 'activada' : 'desactivada'})`}`,
+      datosPrevios: result.previa,
+      datosNuevos: result.cuenta,
+    });
+    return result.cuenta;
+  };
+
+  /**
+   * Registra un movimiento en el Kardex de Tesorería (saldo anterior/posterior, bloqueo de sobregiro y auditoría).
+   * Lo invocan CxC, CxP, Rendiciones y Caja; el alcance de sucursal se valida contra la cuenta.
+   */
+  const registrarMovimientoTesoreria = (input) => {
+    const current = loadLedger();
+    const cuenta = current.cuentas.find((c) => String(c.id) === String(input.cuenta_id));
+    if (!cuenta) throw new Error('La cuenta financiera no existe.');
+    if (!isGlobalScope && !cuentaAtiendeSucursal(cuenta, effectiveSucursalId, false)) {
+      throw new Error('Solo puedes operar cuentas de tu sucursal.');
+    }
+    const result = applyMovement(current, input, ledgerCtx());
+    commitLedger(result.state);
+    auditTesoreria({
+      tipoAccion: 'CREAR',
+      sucursalId: result.movimiento.sucursal_id ?? '1',
+      descripcion: `Movimiento de tesorería ${result.movimiento.tipo} por ${result.movimiento.monto.toFixed(2)} en ${cuenta.nombre} (${result.movimiento.origen_modulo} ${result.movimiento.referencia_documento}). Saldo: ${result.movimiento.saldo_anterior.toFixed(2)} → ${result.movimiento.saldo_posterior.toFixed(2)}`,
+      datosNuevos: result.movimiento,
+    });
+    return result.movimiento;
+  };
+
+  const registrarTransferenciaInterna = (input) => {
+    const current = loadLedger();
+    const origen = current.cuentas.find((c) => String(c.id) === String(input.cuenta_origen_id));
+    const destino = current.cuentas.find((c) => String(c.id) === String(input.cuenta_destino_id));
+    if (!origen || !destino) throw new Error('Selecciona las cuentas de origen y destino.');
+    requireCuentaAccess('TRANSFERIR', origen);
+    requireCuentaAccess('TRANSFERIR', destino);
+    const result = applyTransfer(current, input, ledgerCtx());
+    commitLedger(result.state);
+    auditTesoreria({
+      tipoAccion: 'CREAR',
+      sucursalId: origen.sucursal_id ?? '1',
+      descripcion: `Transferencia interna ${result.transferencia_ref_id}: ${result.salida.monto.toFixed(2)} ${origen.moneda} de ${origen.nombre} a ${destino.nombre}`,
+      datosPrevios: { origen_saldo: result.salida.saldo_anterior, destino_saldo: result.entrada.saldo_anterior },
+      datosNuevos: { transferencia_ref_id: result.transferencia_ref_id, salida: result.salida, entrada: result.entrada },
+    });
+    return result;
+  };
+
+  const toggleConciliacionMovimiento = (movimientoId) => {
+    const current = loadLedger();
+    const movimiento = current.movimientos.find((m) => String(m.id) === String(movimientoId));
+    const cuenta = current.cuentas.find((c) => String(c.id) === String(movimiento?.cuenta_id));
+    requireCuentaAccess('CONCILIAR', cuenta);
+    const result = toggleConciliacion(current, movimientoId);
+    commitLedger(result.state);
+    auditTesoreria({
+      tipoAccion: 'EDITAR',
+      sucursalId: result.movimiento.sucursal_id ?? '1',
+      descripcion: `Conciliación del movimiento ${result.movimiento.id}: ${result.previo.estado_conciliacion} → ${result.movimiento.estado_conciliacion}`,
+      datosPrevios: { estado_conciliacion: result.previo.estado_conciliacion },
+      datosNuevos: { estado_conciliacion: result.movimiento.estado_conciliacion },
+    });
+    return result.movimiento;
+  };
+
+  /**
+   * Cierre de caja: traslada el efectivo arqueado aún no acreditado a una cuenta, sin duplicar
+   * cobros/pagos que ya impactaron una cuenta durante el turno.
+   */
+  const registrarDepositoCierreCaja = ({ cuenta_id, monto, caja_sesion_id, sucursal_id, monto_fisico, monto_apertura = 0 }) => {
+    const current = loadLedger();
+    if (current.movimientos.some((m) => m.origen_modulo === 'CAJA' && m.caja_sesion_id === caja_sesion_id)) {
+      throw new Error('El efectivo de este turno ya fue depositado.');
+    }
+    const cuenta = current.cuentas.find((c) => String(c.id) === String(cuenta_id));
+    if (!cuenta || !cuentaAtiendeSucursal(cuenta, sucursal_id, isGlobalScope)) throw new Error('Selecciona una cuenta válida para depositar.');
+    const maximo = calcularEfectivoDepositable({ montoFisico: monto_fisico, montoApertura: monto_apertura, movimientos: current.movimientos, cajaSesionId: caja_sesion_id });
+    const importe = round2(monto);
+    if (importe > maximo + 0.001) throw new Error(`El depósito excede el efectivo disponible de cierre (${maximo.toFixed(2)}).`);
+    const result = applyMovement(current, {
+      cuenta_id, tipo: 'INGRESO', monto: importe, origen_modulo: 'CAJA',
+      referencia_documento: caja_sesion_id, caja_sesion_id, sucursal_id: String(sucursal_id),
+      concepto: `Depósito de efectivo de cierre de caja ${caja_sesion_id}`,
+    }, ledgerCtx());
+    commitLedger(result.state);
+    auditTesoreria({
+      tipoAccion: 'CREAR',
+      sucursalId: sucursal_id,
+      descripcion: `Depósito de cierre de caja ${caja_sesion_id} por ${importe.toFixed(2)} en ${cuenta.nombre}`,
+      datosNuevos: result.movimiento,
+    });
+    return result.movimiento;
+  };
+
+  const calcularLiquidezAlcance = (sucursalId = null) => calcularLiquidez(
+    ledger.cuentas, sucursalId, totalesPendientes(cuentasCobrarPagar, sucursalId),
+  );
+
+  const scopeSucursalId = isGlobalScope ? null : String(effectiveSucursalId ?? '');
+  const liquidez = useMemo(
+    () => calcularLiquidez(ledger.cuentas, scopeSucursalId, totalesPendientes(cuentasCobrarPagar, scopeSucursalId)),
+    [ledger.cuentas, cuentasCobrarPagar, scopeSucursalId],
   );
 
   // ── Balance Inicial CRUD ────────────────────────────────────────────
@@ -625,7 +816,7 @@ export const FinanzasProvider = ({ children }) => {
    * Registrar un abono a una cuenta por cobrar o por pagar.
    * Actualiza montos y estado automáticamente e inserta evento de auditoría.
    */
-  const registrarAbonoCuenta = (cuentaId, { monto, metodoPago = 'Efectivo', referencia = '', usuario = 'Usuario' }) => {
+  const registrarAbonoCuenta = (cuentaId, { monto, metodoPago = 'Efectivo', referencia = '', usuario = 'Usuario', cuentaFinancieraId = null }) => {
     const freshAccounts = load('ersoft_cuentas_cobrar_pagar', cuentasCobrarPagar);
     const current = freshAccounts.find(c => c.id === cuentaId);
     if (!current) throw new Error('La cuenta ya no existe.');
@@ -638,6 +829,24 @@ export const FinanzasProvider = ({ children }) => {
     if (!Number.isFinite(abonoMonto) || abonoMonto <= 0) {
       throw new Error('El monto del abono debe ser mayor a 0');
     }
+
+    // Cuenta financiera obligatoria: destino del abono CxC u origen del pago CxP.
+    const ledgerActual = loadLedger();
+    const cuentaFin = ledgerActual.cuentas.find((c) => String(c.id) === String(cuentaFinancieraId));
+    if (!cuentaFin) throw new Error('Selecciona la cuenta financiera del movimiento.');
+    if (!cuentaAtiendeSucursal(cuentaFin, current.sucursal_id, isGlobalScope)) throw new Error('La cuenta financiera no corresponde a la sucursal del documento.');
+    if (cuentaFin.moneda !== (current.moneda || 'PEN')) throw new Error('La cuenta financiera debe tener la misma moneda del documento.');
+    // Se valida el saldo ANTES de modificar la cuenta por cobrar/pagar (atomicidad).
+    const ledgerResultado = applyMovement(ledgerActual, {
+      cuenta_id: cuentaFin.id,
+      tipo: current.tipo === 'POR_COBRAR' ? 'INGRESO' : 'EGRESO',
+      monto: abonoMonto,
+      origen_modulo: current.tipo === 'POR_COBRAR' ? 'CXC' : 'CXP',
+      referencia_documento: current.comprobante_referencia,
+      concepto: `${current.tipo === 'POR_COBRAR' ? 'Abono' : 'Pago'} ${current.cliente_proveedor_nombre} (${metodoPago})`,
+      sucursal_id: String(current.sucursal_id),
+      caja_sesion_id: cashSession?.id,
+    }, { ...ledgerCtx(), usuario_nombre: usuario || ledgerCtx().usuario_nombre });
 
     let prevCuenta = null;
     let nextCuenta = null;
@@ -654,6 +863,8 @@ export const FinanzasProvider = ({ children }) => {
           fecha: new Date().toISOString().split('T')[0],
           monto: abonoMonto,
           caja_id: cashSession?.id,
+          cuenta_financiera_id: cuentaFin.id,
+          movimiento_tesoreria_id: ledgerResultado.movimiento.id,
           moneda: current.moneda || 'PEN',
           metodo_pago: metodoPago,
           referencia,
@@ -674,6 +885,7 @@ export const FinanzasProvider = ({ children }) => {
 
     setCuentasCobrarPagar(updated);
     save('ersoft_cuentas_cobrar_pagar', updated);
+    commitLedger(ledgerResultado.state);
 
     if (prevCuenta && nextCuenta) {
       logAuditAction({
@@ -691,7 +903,9 @@ export const FinanzasProvider = ({ children }) => {
           monto_pagado: nextCuenta.monto_pagado,
           saldo_pendiente: nextCuenta.saldo_pendiente,
           estado: nextCuenta.estado,
-          metodo_pago: metodoPago
+          metodo_pago: metodoPago,
+          cuenta_financiera: cuentaFin.nombre,
+          movimiento_tesoreria_id: ledgerResultado.movimiento.id
         }
       });
     }
@@ -817,10 +1031,26 @@ export const FinanzasProvider = ({ children }) => {
    * Aprobar o rechazar rendición de gastos operativos (RN-03, RN-04).
    * Si es aprobada, cuenta como gasto operativo deducible en el P&G.
    */
-  const aprobarRechazarRendicion = (rendicionId, nuevoEstado, motivo = '', usuarioAprobador = 'Administrador') => {
-    requireAccess('tesoreria_gastos', 'APROBAR_RENDICION', rendicionesGastos.find(r => r.id === rendicionId));
+  const aprobarRechazarRendicion = (rendicionId, nuevoEstado, motivo = '', usuarioAprobador = 'Administrador', { cuentaFinancieraId = null } = {}) => {
+    const rendicionActual = rendicionesGastos.find(r => r.id === rendicionId);
+    requireAccess('tesoreria_gastos', 'APROBAR_RENDICION', rendicionActual);
     if (!['APROBADO', 'RECHAZADO'].includes(nuevoEstado)) {
       throw new Error('El estado debe ser APROBADO o RECHAZADO');
+    }
+
+    // Desembolso opcional: descuenta la cuenta origen y valida saldo antes de aprobar.
+    let ledgerResultado = null;
+    let cuentaOrigen = null;
+    if (nuevoEstado === 'APROBADO' && cuentaFinancieraId) {
+      if (rendicionActual?.estado !== 'PENDIENTE_APROBACION') throw new Error('La rendición ya fue resuelta.');
+      const ledgerActual = loadLedger();
+      cuentaOrigen = ledgerActual.cuentas.find((c) => String(c.id) === String(cuentaFinancieraId));
+      if (!cuentaOrigen || !cuentaAtiendeSucursal(cuentaOrigen, rendicionActual.sucursal_id, isGlobalScope)) throw new Error('La cuenta de desembolso no corresponde a la sucursal de la rendición.');
+      ledgerResultado = applyMovement(ledgerActual, {
+        cuenta_id: cuentaOrigen.id, tipo: 'EGRESO', monto: rendicionActual.monto, origen_modulo: 'RENDICION',
+        referencia_documento: rendicionActual.comprobante_referencia || `REND-${rendicionActual.id}`,
+        concepto: `Desembolso rendición: ${rendicionActual.concepto}`, sucursal_id: String(rendicionActual.sucursal_id),
+      }, { ...ledgerCtx(), usuario_nombre: usuarioAprobador });
     }
 
     let prevItem = null;
@@ -831,6 +1061,7 @@ export const FinanzasProvider = ({ children }) => {
         prevItem = { ...r };
         nextItem = {
           ...r,
+          ...(ledgerResultado ? { cuenta_financiera_id: cuentaOrigen.id, movimiento_tesoreria_id: ledgerResultado.movimiento.id } : {}),
           estado: nuevoEstado,
           fecha_resolucion: new Date().toISOString().split('T')[0],
           motivo_rechazo: nuevoEstado === 'RECHAZADO' ? motivo : '',
@@ -843,6 +1074,7 @@ export const FinanzasProvider = ({ children }) => {
 
     setRendicionesGastos(updated);
     save('ersoft_rendiciones_gastos', updated);
+    if (ledgerResultado) commitLedger(ledgerResultado.state);
 
     if (prevItem && nextItem) {
       logAuditAction({
@@ -938,6 +1170,7 @@ export const FinanzasProvider = ({ children }) => {
     setCuentasCobrarPagar(load('ersoft_cuentas_cobrar_pagar', DEFAULT_CUENTAS_COBRAR_PAGAR));
     setRendicionesGastos(load('ersoft_rendiciones_gastos', DEFAULT_RENDICIONES_GASTOS));
     setCajaSesiones(load('ersoft_caja_sesiones', []));
+    setLedger(loadLedger());
   };
 
   return (
@@ -977,6 +1210,21 @@ export const FinanzasProvider = ({ children }) => {
         updateRendicion,
         deleteRendicion,
         aprobarRechazarRendicion,
+
+        // Tesorería: cuentas financieras y Kardex de Tesorería
+        cuentasFinancieras: ledger.cuentas,
+        movimientosTesoreria: ledger.movimientos,
+        getCuentasDisponibles,
+        crearCuentaFinanciera,
+        actualizarCuentaFinanciera,
+        registrarMovimientoTesoreria,
+        registrarTransferenciaInterna,
+        toggleConciliacionMovimiento,
+        registrarDepositoCierreCaja,
+        calcularLiquidez: calcularLiquidezAlcance,
+        liquidezTotal: liquidez.total,
+        liquidezProyectada: liquidez.proyectada,
+        liquidezDetalle: liquidez,
 
         // Resumen y Utilidades
         calcularResumenFinanzas,

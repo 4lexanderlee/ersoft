@@ -4,14 +4,21 @@ import { useTheme } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
 import { useFinanzas } from '../context/FinanzasContext';
 import { usePermission } from '../hooks/usePermission';
-import { isOpenCashSession, findCashSession } from '../utils/cashSession';
+import {
+  isOpenCashSession,
+  canOpenCashSession,
+  getBranchCashLimit,
+  findOpenBranchCashSessions
+} from '../utils/cashSession';
 import { getBranches, readStored } from '../utils/businessData';
+import { calcularEfectivoDepositable } from '../utils/treasuryLedger';
+import { cuentaOptionLabel, formatMoneda } from '../components/rendiciones/rendicionesUtils';
 import { useDS } from '../hooks/useDS';
 import {
   FaLockOpen, FaLock, FaHistory, FaCalendarAlt, FaCashRegister,
   FaTimes, FaCoins, FaFilter, FaSync, FaChevronDown, FaStore, FaUser,
   FaCheckCircle, FaTimesCircle, FaExclamationTriangle,
-  FaShieldAlt, FaLaptop, FaNetworkWired, FaUnlock
+  FaShieldAlt, FaLaptop, FaNetworkWired, FaUnlock, FaDesktop
 } from 'react-icons/fa';
 import PageHeader from '../components/ui/PageHeader';
 import { logAuditAction } from '../data/simulatedAudit';
@@ -96,6 +103,9 @@ const Caja = () => {
     cajaSesiones,
     cuentasCobrarPagar,
     ventas,
+    movimientosTesoreria,
+    getCuentasDisponibles,
+    registrarDepositoCierreCaja,
     refreshFinanzas: loadCajaData,
   } = useFinanzas();
   const navigate = useNavigate();
@@ -104,9 +114,15 @@ const Caja = () => {
   /* state */
   const [sucursales] = useState(getBranches);
   const [usuarios] = useState(() => [{ id: 1, name: user?.name || 'Master', role: 'Master' }, ...readStored('ersoft_usuarios', []).filter(u => String(u.id) !== '1')]);
+  const userBranchId = String(user?.sucursal_id ?? user?.sucursalId ?? '1');
+  const branchLimit = getBranchCashLimit(userBranchId, sucursales);
+  const openSessionsInBranch = findOpenBranchCashSessions(cajaSesiones, userBranchId);
+  const otherActiveSessions = openSessionsInBranch.filter(s => String(s.usuarioId) !== String(user?.id));
+
   const historialSesiones = cajaSesiones;
   const activeSession = cajaSesiones.find(s => isOpenCashSession(s) && String(s.usuarioId) === String(user?.id)
-    && (user?.rol === 'MASTER' || String(s.sucursalId) === String(user?.sucursal_id))) || null;
+    && (user?.rol === 'MASTER' || String(s.sucursalId ?? s.sucursal_id) === userBranchId)) || null;
+  const isBranchLimitReached = !activeSession && openSessionsInBranch.length >= branchLimit;
   const efectivoVentas = activeSession ? ventas.filter(c =>
     c.metodoPago === 'cash' && c.condicion_pago !== 'CREDITO'
     && c.vendedor === (user?.name || user?.username)
@@ -122,6 +138,8 @@ const Caja = () => {
   const [montoCierre, setMontoCierre] = useState('');
   const [aperturaError, setAperturaError] = useState('');
   const [cierreError, setCierreError] = useState('');
+  const [depositoCuentaId, setDepositoCuentaId] = useState('');
+  const [depositoMonto, setDepositoMonto] = useState('');
   const [unlockNotice, setUnlockNotice] = useState('');
 
   /* filters */
@@ -142,6 +160,17 @@ const Caja = () => {
     (activeSession.terminal_id !== terminalInfo.terminal_id || !ownsPOSLock)
   );
 
+  /* Depósito opcional del efectivo de cierre en una cuenta financiera (sin duplicar cobros ya acreditados) */
+  const cuentasDeposito = activeSession
+    ? getCuentasDisponibles(activeSession.sucursalId, 'PEN').filter(c => ['EFECTIVO', 'BANCO'].includes(c.tipo_cuenta))
+    : [];
+  const efectivoDepositable = activeSession ? calcularEfectivoDepositable({
+    montoFisico: parseFloat(montoCierre) || 0,
+    montoApertura: activeSession.montoApertura,
+    movimientos: movimientosTesoreria,
+    cajaSesionId: activeSession.id,
+  }) : 0;
+
   /* ── actions ─────────────────────────────────────────────────── */
   const handleAbrirCaja = (e) => {
     e.preventDefault();
@@ -153,7 +182,16 @@ const Caja = () => {
     }
     try {
       const sessions = JSON.parse(localStorage.getItem('ersoft_caja_sesiones') || '[]');
-      if (findCashSession(sessions, user.sucursal_id || '1') || sessions.some(s => isOpenCashSession(s) && String(s.usuarioId) === String(user.id))) { setAperturaError('Ya existe una caja abierta para esta sucursal o usuario. Cierra el turno anterior.'); return; }
+      const check = canOpenCashSession({
+        sessions,
+        branchId: userBranchId,
+        userId: user?.id,
+        branchesList: sucursales,
+      });
+      if (!check.allowed) {
+        setAperturaError(check.message);
+        return;
+      }
       const newSession = {
         id: `CAJA-${Date.now()}`,
         estado: 'Abierto',
@@ -161,7 +199,7 @@ const Caja = () => {
         fechaCierre: null,
         usuarioId: String(user.id),
         usuarioNombre: user.name || user.username || 'Usuario',
-        sucursalId: String(user.sucursalId || '1'),
+        sucursalId: userBranchId,
         terminal_id: terminalInfo.terminal_id,
         ip_detectada: terminalInfo.ip_detectada,
         navegador_so: terminalInfo.navegador_so,
@@ -174,7 +212,7 @@ const Caja = () => {
 
       logAuditAction({
         usuario: user.name || user.username || 'Usuario',
-        sucursalId: user.sucursalId || '1',
+        sucursalId: userBranchId,
         modulo: 'CAJA',
         tipoAccion: 'CREAR',
         descripcion: `Apertura de turno de Caja (${newSession.id}) con monto inicial S/ ${val.toFixed(2)} vinculada a terminal ${terminalInfo.terminal_id} (${terminalInfo.ip_detectada || 'No disponible (servidor no configurado)'})`,
@@ -204,6 +242,19 @@ const Caja = () => {
     if (!activeSession) return;
     try {
       assertCanOperatePOS(activeSession.sucursalId);
+      // El depósito se valida y registra ANTES de cerrar: si falla, el turno sigue abierto.
+      if (depositoCuentaId) {
+        const montoDeposito = depositoMonto === '' ? efectivoDepositable : parseFloat(depositoMonto);
+        if (!(montoDeposito > 0)) throw new Error('No hay efectivo de cierre disponible para depositar.');
+        registrarDepositoCierreCaja({
+          cuenta_id: depositoCuentaId,
+          monto: montoDeposito,
+          caja_sesion_id: activeSession.id,
+          sucursal_id: activeSession.sucursalId,
+          monto_fisico: val,
+          monto_apertura: safeNum(activeSession.montoApertura),
+        });
+      }
       const sessions = JSON.parse(localStorage.getItem('ersoft_caja_sesiones') || '[]');
       const esperado = safeNum(activeSession.montoApertura) + efectivoVentas;
       const updated = sessions.map(s =>
@@ -234,6 +285,8 @@ const Caja = () => {
       });
 
       setMontoCierre('');
+      setDepositoCuentaId('');
+      setDepositoMonto('');
       setCierreError('');
       loadCajaData();
     } catch (err) {
@@ -454,7 +507,11 @@ const Caja = () => {
                 <div>
                   <h2 className={`font-black text-base tracking-tight ${text}`}>Estado de tu Caja</h2>
                   <p className={`text-xs mt-0.5 ${subTx}`}>
-                    {user?.name || 'Usuario'} · {getBranchName(user?.sucursalId || '1')}
+                    {user?.name || 'Usuario'} · {getBranchName(userBranchId)}
+                    <span className="mx-2 text-gray-400">•</span>
+                    <span className="font-semibold text-yellow-500">
+                      Capacidad: {openSessionsInBranch.length} / {branchLimit} {branchLimit === 1 ? 'caja activa' : 'cajas activas'}
+                    </span>
                   </p>
                 </div>
               </div>
@@ -504,6 +561,14 @@ const Caja = () => {
                   <FaLockOpen className="text-yellow-400" size={14} />
                   <h3 className={`font-bold text-sm uppercase tracking-wider ${text}`}>Aperturar Turno</h3>
                 </div>
+                {isBranchLimitReached && (
+                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-500 text-xs flex items-start gap-2">
+                    <FaExclamationTriangle className="shrink-0 mt-0.5" size={14} />
+                    <div>
+                      <span className="font-bold">Límite alcanzado:</span> Esta sucursal permite un máximo de {branchLimit} {branchLimit === 1 ? 'caja activa' : 'cajas activas'} simultáneas y actualmente hay {openSessionsInBranch.length} en uso. Cierra una caja o amplía el límite en Empresa &gt; Sucursales.
+                    </div>
+                  </div>
+                )}
                 {aperturaError && (
                   <p className="text-red-400 text-xs py-2 px-3 bg-red-500/10 rounded-xl border border-red-500/20 text-center">
                     {aperturaError}
@@ -576,6 +641,36 @@ const Caja = () => {
                   );
                 })()}
 
+                {cuentasDeposito.length > 0 && (
+                  <div className={`p-3 rounded-xl border flex flex-col gap-2 ${isDark ? 'bg-gray-900/50 border-gray-700' : 'bg-gray-50 border-gray-200'}`}>
+                    <label className={`text-[10px] font-bold uppercase tracking-wider ${subTx}`}>
+                      Depositar / Consolidar efectivo de cierre en cuenta (opcional)
+                    </label>
+                    <select
+                      value={depositoCuentaId}
+                      onChange={e => setDepositoCuentaId(e.target.value)}
+                      className={`w-full px-3 py-2 border rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-yellow-500 ${ds.inputDarkFilled}`}
+                    >
+                      <option value="">No depositar ahora</option>
+                      {cuentasDeposito.map(c => <option key={c.id} value={c.id}>{cuentaOptionLabel(c)}</option>)}
+                    </select>
+                    {depositoCuentaId && (
+                      <>
+                        <input
+                          type="number" step="0.01" min="0"
+                          value={depositoMonto}
+                          onChange={e => setDepositoMonto(e.target.value)}
+                          placeholder={`Disponible: ${efectivoDepositable.toFixed(2)}`}
+                          className={`w-full px-3 py-2 border rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-yellow-500 ${ds.inputCls}`}
+                        />
+                        <p className={`text-[10px] ${subTx}`}>
+                          Efectivo disponible para depositar: <strong className={text}>{formatMoneda(efectivoDepositable)}</strong> (excluye el fondo de apertura y los cobros/pagos del turno ya acreditados en cuentas).
+                        </p>
+                      </>
+                    )}
+                  </div>
+                )}
+
                 <button
                   type="submit"
                   disabled={isSessionBlocked}
@@ -591,6 +686,46 @@ const Caja = () => {
             )}
           </div>
         </div>
+
+        {/* ── OTRAS CAJAS ACTIVAS EN ESTA SUCURSAL ────────────────── */}
+        {otherActiveSessions.length > 0 && (
+          <div className={`rounded-2xl border p-4 ${ds.cardBg} flex flex-col gap-3 shadow-sm`}>
+            <div className="flex items-center justify-between pb-2 border-b border-gray-200 dark:border-gray-700">
+              <div className="flex items-center gap-2">
+                <FaDesktop className="text-yellow-500" size={14} />
+                <h3 className={`font-bold text-xs uppercase tracking-wider ${text}`}>
+                  Otras Cajas Activas en esta Sucursal ({otherActiveSessions.length})
+                </h3>
+              </div>
+              <span className="text-[11px] text-gray-400">
+                Capacidad de sucursal: {openSessionsInBranch.length} / {branchLimit} {branchLimit === 1 ? 'caja activa' : 'cajas activas'}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {otherActiveSessions.map(s => (
+                <div key={s.id} className={`p-3 rounded-xl border flex flex-col gap-1.5 ${isDark ? 'bg-gray-800/40 border-gray-700' : 'bg-gray-50 border-gray-200'}`}>
+                  <div className="flex items-center justify-between">
+                    <span className={`font-bold text-xs ${text} flex items-center gap-1.5`}>
+                      <FaUser size={10} className="text-yellow-500" />
+                      {s.usuarioNombre || 'Cajero'}
+                    </span>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold bg-emerald-500/10 text-emerald-400">
+                      En Turno
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center text-[11px] text-gray-400">
+                    <span>Terminal: <strong className="font-mono text-gray-300">{s.terminal_id}</strong></span>
+                    <span>Apertura: {fmtDate(s.fechaApertura)?.time || '—'}</span>
+                  </div>
+                  <div className="flex justify-between items-center text-[11px] border-t border-gray-200 dark:border-gray-700/60 pt-1">
+                    <span className={subTx}>Monto Inicial:</span>
+                    <span className={`font-bold ${text}`}>S/. {safeNum(s.montoApertura).toFixed(2)}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* ── KPI SUMMARY (Master/Admin only) ───────────────────── */}
         {isMasterOrAdmin && (

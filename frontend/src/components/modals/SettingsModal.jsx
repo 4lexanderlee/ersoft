@@ -53,7 +53,7 @@ const SettingsModal = ({ onClose }) => {
   return (
     <div
       ref={ref}
-      className="absolute bottom-12 left-12 w-56 bg-white rounded-2xl shadow-2xl py-2 z-50"
+      className="fixed bottom-4 left-24 w-56 bg-white rounded-2xl shadow-2xl py-2 z-[60]"
     >
       {/* Empresa Button (wraps hover submenu) - Controlled by RBAC usePermission */}
       {can('empresa', 'VER') && (

@@ -11,9 +11,9 @@ const NAV_ITEMS = [
   { label: 'VEN', path: '/ventas', module: 'ventas_caja' },
   { label: 'TBF', path: '/tbf', module: 'tbf' },
   { label: 'INV', path: '/inventario/productos', module: 'inventario' },
+  { label: 'TRP', title: 'Traspasos', path: '/transpasos', module: 'transpasos' },
   { label: 'PR%', path: '/promociones', module: 'ventas_caja' },
-  { label: 'TES', path: '/tesoreria', module: 'rendiciones_cxc_cxp' },
-  { label: 'P&L', path: '/finanzas/estado-resultados', module: 'estado_resultados' },
+  { label: 'TES', path: '/tesoreria/cuentas-por-cobrar', module: 'rendiciones_cxc_cxp' },
   { label: 'CRM', path: '/crm', module: 'crm' },
   { label: 'CAL', path: '/calendario', module: 'calendario' },
 ];
@@ -27,7 +27,7 @@ const Sidebar = () => {
 
   return (
     <>
-      <div className="flex flex-col w-20 min-h-screen bg-[#1a1a1a] items-center py-4 relative z-30">
+      <div className="flex flex-col w-20 shrink-0 h-screen overflow-y-auto bg-[#1a1a1a] items-center py-4 relative z-30">
         {/* User avatar → navigates to profile */}
         <Link
           to="/perfil"
@@ -41,12 +41,13 @@ const Sidebar = () => {
         <nav className="flex flex-col gap-1 flex-1 w-full items-center">
           {filteredItems.flatMap((item) => {
             const isActive = location.pathname === item.path ||
-              (item.path.startsWith('/inventario') && location.pathname.startsWith('/inventario'));
+              (item.path.startsWith('/inventario') && location.pathname.startsWith('/inventario')) ||
+              (item.path.startsWith('/tesoreria') && location.pathname.startsWith('/tesoreria'));
             const elements = [
               <Link
                 key={item.path}
                 to={item.path}
-                title={item.path === '/tesoreria' ? 'Tesorería y Finanzas' : item.label}
+                title={item.title || (item.path.startsWith('/tesoreria') ? 'Tesorería y Finanzas' : item.label)}
                 className={`w-full text-center py-3 text-sm font-bold tracking-wider transition-colors
                   ${isActive
                     ? 'text-yellow-400 border-l-2 border-yellow-400'

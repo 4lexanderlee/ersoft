@@ -22,6 +22,7 @@ const DEFAULT_EMPRESA = {
   codigoEstablecimiento: '0000',  // código SUNAT 4 dígitos
   ubigeo: '150122',              // UBIGEO 6 dígitos
   encargado: 'Alexander Lee',
+  limiteCajasSimultaneas: 2,
   // Facturación
   modo_facturacion: 'INTERNO_PRE_FORMALIZACION',
   usuario_sol_secundario: '',

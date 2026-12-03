@@ -6,6 +6,15 @@
 /** Digits that form a fully-sequential ascending or descending string */
 const BANNED_SEQUENCES = ['123456789', '987654321', '12345678', '87654321', '01234567', '76543210', '23456789', '98765432'];
 
+export const validateTransferQuantity = (value, decimal, available) => {
+  const quantity = Number(value);
+  if (!Number.isFinite(quantity) || quantity <= 0) return 'Ingresa una cantidad mayor que cero.';
+  if (!decimal && !Number.isInteger(quantity)) return 'Este producto requiere unidades enteras.';
+  if (Math.abs(quantity * 1000 - Math.round(quantity * 1000)) > 0.000001) return 'Usa como máximo tres decimales.';
+  if (quantity > Number(available)) return 'La cantidad supera el stock disponible.';
+  return null;
+};
+
 const isBannedSequence = (value) =>
   BANNED_SEQUENCES.some(seq => value.includes(seq));
 

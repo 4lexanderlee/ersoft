@@ -1,27 +1,54 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { FaPlus, FaChartPie } from 'react-icons/fa';
+import React, { useEffect } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
 import { useDS } from '../hooks/useDS';
 import { useFinanzas } from '../context/FinanzasContext';
 import { usePermission } from '../hooks/usePermission';
 import PageHeader from '../components/ui/PageHeader';
 import RefreshButton from '../components/ui/RefreshButton';
-import Btn from '../components/ui/Btn';
 import Card from '../components/ui/Card';
 import EmptyState from '../components/ui/EmptyState';
 import CxCPanel from '../components/rendiciones/CxCPanel';
 import CxPPanel from '../components/rendiciones/CxPPanel';
 import RendicionesGastoPanel from '../components/rendiciones/RendicionesGastoPanel';
 import BalanceInicialCard from '../components/rendiciones/BalanceInicialCard';
-import NuevaCxPModal from '../components/rendiciones/NuevaCxPModal';
+import EstadoResultadosPanel from '../components/rendiciones/EstadoResultadosPanel';
+import CuentasFinancierasPanel from '../components/rendiciones/CuentasFinancierasPanel';
+import KardexTesoreriaPanel from '../components/rendiciones/KardexTesoreriaPanel';
 import { MODULO_RBAC, formatPEN } from '../components/rendiciones/rendicionesUtils';
 
 const TABS = [
-  { key: 'cxc', label: 'Cuentas por Cobrar (CxC)', module: 'tesoreria_cxc' },
-  { key: 'cxp', label: 'Cuentas por Pagar (CxP)', module: 'tesoreria_cxp' },
-  { key: 'gastos', label: 'Rendiciones de Gasto', module: 'tesoreria_gastos' },
-  { key: 'balance', label: 'Balance Inicial', module: 'tesoreria_balance' },
+  { key: 'cxc', path: 'cuentas-por-cobrar', label: 'Cuentas por Cobrar (CxC)', module: 'tesoreria_cxc' },
+  { key: 'cxp', path: 'cuentas-por-pagar', label: 'Cuentas por Pagar (CxP)', module: 'tesoreria_cxp' },
+  { key: 'gastos', path: 'rendiciones-gasto', label: 'Rendiciones de Gasto', module: 'tesoreria_gastos' },
+  { key: 'balance', path: 'balance-inicial', label: 'Balance Inicial', module: 'tesoreria_balance' },
+  { key: 'cuentas', path: 'cuentas-y-bancos', label: 'Cuentas y Bancos', module: 'cuentas_financieras' },
+  { key: 'pnl', path: 'estado-resultados', label: 'Estado de Resultados (P&L)', module: 'estado_resultados' },
 ];
+
+const SECCION_TO_TAB = {
+  'cuentas-por-cobrar': 'cxc',
+  'cxc': 'cxc',
+  'cuentas-por-pagar': 'cxp',
+  'cxp': 'cxp',
+  'rendiciones-gasto': 'gastos',
+  'rendiciones': 'gastos',
+  'gastos': 'gastos',
+  'balance-inicial': 'balance',
+  'balance': 'balance',
+  'cuentas-y-bancos': 'cuentas',
+  'cuentas': 'cuentas',
+  'estado-resultados': 'pnl',
+  'pnl': 'pnl',
+};
+
+const TAB_TO_SECCION = {
+  'cxc': 'cuentas-por-cobrar',
+  'cxp': 'cuentas-por-pagar',
+  'gastos': 'rendiciones-gasto',
+  'balance': 'balance-inicial',
+  'cuentas': 'cuentas-y-bancos',
+  'pnl': 'estado-resultados',
+};
 
 const Kpi = ({ label, value, hint, tone }) => {
   const ds = useDS();
@@ -34,17 +61,45 @@ const Kpi = ({ label, value, hint, tone }) => {
   );
 };
 
+const LiquidezCard = ({ detalle, formatPEN: fmt }) => {
+  const ds = useDS();
+  return (
+    <Card variant="raised" className="flex flex-col gap-2 col-span-2 border-yellow-500/50">
+      <p className={`text-xs font-semibold uppercase tracking-wider ${ds.muted}`}>Liquidez total</p>
+      <p className={`text-3xl font-extrabold ${detalle.total < 0 ? 'text-red-400' : 'text-yellow-500'}`}>{fmt(detalle.total)}</p>
+      <div className={`flex flex-wrap gap-x-4 gap-y-1 text-xs ${ds.muted}`}>
+        <span>Efectivo <strong className={ds.text}>{fmt(detalle.efectivo)}</strong></span>
+        <span>Bancos <strong className={ds.text}>{fmt(detalle.bancos)}</strong></span>
+        <span>Billeteras <strong className={ds.text}>{fmt(detalle.billeteras)}</strong></span>
+      </div>
+      <p className={`text-xs border-t pt-2 ${ds.divider} ${ds.muted}`}>
+        Liquidez proyectada (+CxC −CxP): <strong className={detalle.proyectada < 0 ? 'text-red-400' : ds.text}>{fmt(detalle.proyectada)}</strong>
+      </p>
+    </Card>
+  );
+};
+
 const Rendiciones = () => {
   const ds = useDS();
   const navigate = useNavigate();
+  const { seccion } = useParams();
   const { can, effectiveSucursalId } = usePermission();
-  const { calcularResumenFinanzas, rendicionesGastos, refreshFinanzas } = useFinanzas();
-  const [activeTab, setActiveTab] = useState('cxc');
-  const [showNuevaCxPModal, setShowNuevaCxPModal] = useState(false);
+  const { calcularResumenFinanzas, rendicionesGastos, refreshFinanzas, liquidezDetalle } = useFinanzas();
 
-  const canCrearCxP = can('cuentas_por_pagar_crear', 'CREAR') || can('tesoreria_cxp', 'CREAR') || can(MODULO_RBAC, 'CREAR');
+  const activeTab = SECCION_TO_TAB[seccion] || 'cxc';
 
-  if (!can(MODULO_RBAC, 'VER') && !can('tesoreria_cxc', 'VER') && !can('tesoreria_cxp', 'VER')) {
+  useEffect(() => {
+    if (!seccion || !SECCION_TO_TAB[seccion]) {
+      navigate('/tesoreria/cuentas-por-cobrar', { replace: true });
+    }
+  }, [seccion, navigate]);
+
+  const handleTabChange = (key) => {
+    const slug = TAB_TO_SECCION[key] || 'cuentas-por-cobrar';
+    navigate(`/tesoreria/${slug}`);
+  };
+
+  if (!can(MODULO_RBAC, 'VER') && !can('tesoreria_cxc', 'VER') && !can('tesoreria_cxp', 'VER') && !can('estado_resultados', 'VER') && !can('cuentas_financieras', 'VER')) {
     return (
       <div className={`flex flex-col flex-1 -m-6 ${ds.pageBg}`}>
         <PageHeader onBack={() => navigate('/principal')} />
@@ -58,33 +113,20 @@ const Rendiciones = () => {
     r.estado === 'PENDIENTE_APROBACION' && (!effectiveSucursalId || String(r.sucursal_id) === String(effectiveSucursalId)));
   const montoPendiente = pendientes.reduce((s, r) => s + r.monto, 0);
 
-  const allowedTabs = TABS.filter(t => !t.module || can(t.module, 'VER') || can(MODULO_RBAC, 'VER'));
+  const allowedTabs = TABS.filter(t => can(t.module, 'VER'));
   const currentTab = allowedTabs.some(t => t.key === activeTab) ? activeTab : (allowedTabs[0]?.key || 'cxc');
 
   return (
     <div className={`flex flex-col flex-1 -m-6 relative overflow-hidden ${ds.pageBg}`}>
       <PageHeader
         onBack={() => navigate('/principal')}
-        right={
-          <div className="flex items-center gap-2">
-            {can('graficos_rendimiento', 'VER') && (
-              <Btn variant="secondary" size="sm" leftIcon={<FaChartPie size={12} />} onClick={() => navigate('/graficos')}>
-                Estado de Resultados (P&L)
-              </Btn>
-            )}
-            {canCrearCxP && (
-              <Btn size="sm" leftIcon={<FaPlus size={10} />} onClick={() => setShowNuevaCxPModal(true)}>
-                Nueva Cuenta por Pagar (Proveedor)
-              </Btn>
-            )}
-            <RefreshButton onRefresh={refreshFinanzas} />
-          </div>
-        }
+        right={<RefreshButton onRefresh={refreshFinanzas} />}
       />
 
       <div className="flex-1 overflow-y-auto">
         {/* KPIs */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 p-6 pb-2">
+        <div className="grid grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 gap-4 p-6 pb-2">
+          {can('cuentas_financieras', 'VER') && <LiquidezCard detalle={liquidezDetalle} formatPEN={formatPEN} />}
           {can('tesoreria_cxc', 'VER') && (
             <Kpi label="Total por cobrar" value={formatPEN(resumen.totalPorCobrar)} tone="text-green-500" hint="Saldo pendiente de clientes" />
           )}
@@ -102,7 +144,7 @@ const Rendiciones = () => {
         {/* Tabs */}
         <div className="flex items-center bg-[#1a1a1a] mt-4">
           {allowedTabs.map((t) => (
-            <button key={t.key} onClick={() => setActiveTab(t.key)}
+            <button key={t.key} onClick={() => handleTabChange(t.key)}
               className={`flex-1 py-3 text-sm font-bold uppercase tracking-wider transition-colors ${
                 currentTab === t.key ? 'text-white underline underline-offset-4' : 'text-gray-400 hover:text-gray-200'
               }`}>
@@ -116,16 +158,15 @@ const Rendiciones = () => {
           {currentTab === 'cxp' && <CxPPanel />}
           {currentTab === 'gastos' && <RendicionesGastoPanel />}
           {currentTab === 'balance' && <BalanceInicialCard />}
+          {currentTab === 'cuentas' && (
+            <div className="flex flex-col gap-8">
+              <CuentasFinancierasPanel />
+              <KardexTesoreriaPanel />
+            </div>
+          )}
+          {currentTab === 'pnl' && <EstadoResultadosPanel embedded />}
         </div>
       </div>
-
-      {showNuevaCxPModal && (
-        <NuevaCxPModal
-          isOpen={showNuevaCxPModal}
-          onClose={() => setShowNuevaCxPModal(false)}
-          onSuccess={() => refreshFinanzas()}
-        />
-      )}
     </div>
   );
 };

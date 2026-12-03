@@ -1,36 +1,69 @@
 import React, { useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../context/AuthContext';
 import { useEmpresa } from '../../context/EmpresaContext';
 import { useDS } from '../../hooks/useDS';
 import {
   FaPencilAlt, FaSave, FaTimes, FaBuilding, FaImage, FaUpload,
+  FaEye, FaEyeSlash, FaCloudUploadAlt, FaKey, FaLink,
 } from 'react-icons/fa';
 import PageHeader from '../../components/ui/PageHeader';
 import Card from '../../components/ui/Card';
 import Input from '../../components/ui/Input';
 import Badge from '../../components/ui/Badge';
+import Btn from '../../components/ui/Btn';
 import { usePermission } from '../../hooks/usePermission';
 import { logAuditAction } from '../../data/simulatedAudit';
 
 /* ─────────────────────────────────────────────────────────
-   VALIDATORS
+   CONSTANTS & NORMALIZER (Nubefact API JSON V1)
    ───────────────────────────────────────────────────────── */
 const DOC_LENGTHS = { DNI: 8, RUS: 11, RUC: 11 };
 
+const BILLING_MODES = [
+  { value: 'INTERNO_PRE_FORMALIZACION', label: 'INTERNO_PRE_FORMALIZACION · Nota de Venta (NV01)' },
+  { value: 'NUBEFACT_DEMO',             label: 'NUBEFACT_DEMO · Entorno Demo / Pruebas PSE' },
+  { value: 'NUBEFACT_PRODUCCION',       label: 'NUBEFACT_PRODUCCION · Producción Oficial SUNAT' },
+];
+
+const PDF_FORMATS = [
+  { value: 'TICKET', label: 'TICKET · Térmica 80mm' },
+  { value: 'A4',     label: 'A4 · Hoja Completa' },
+  { value: 'A5',     label: 'A5 · Media Hoja' },
+];
+
+const normalizeBillingMode = (mode) => {
+  if (mode === 'SUNAT_BETA') return 'NUBEFACT_DEMO';
+  if (mode === 'SUNAT_PRODUCCION') return 'NUBEFACT_PRODUCCION';
+  if (['INTERNO_PRE_FORMALIZACION', 'NUBEFACT_DEMO', 'NUBEFACT_PRODUCCION'].includes(mode)) return mode;
+  return 'INTERNO_PRE_FORMALIZACION';
+};
+
+const normalizeEmpresaForm = (empresa = {}) => ({
+  ...empresa,
+  modo_facturacion: normalizeBillingMode(empresa.modo_facturacion),
+  nubefact_ruta_api: empresa.nubefact_ruta_api ?? '',
+  nubefact_token: empresa.nubefact_token ?? '',
+  formato_de_pdf: ['TICKET', 'A4', 'A5'].includes(empresa.formato_de_pdf) ? empresa.formato_de_pdf : 'TICKET',
+  enviar_automaticamente_a_la_sunat: empresa.enviar_automaticamente_a_la_sunat ?? true,
+  enviar_automaticamente_al_cliente: empresa.enviar_automaticamente_al_cliente ?? false,
+});
+
+/* ─────────────────────────────────────────────────────────
+   VALIDATORS
+   ───────────────────────────────────────────────────────── */
 const validators = {
-  razonSocial:       v => {
+  razonSocial: v => {
     if (!v || v.trim().length < 3) return 'La razón social debe tener al menos 3 caracteres.';
     if (v.trim().length > 60) return 'Máximo 60 caracteres.';
     return '';
   },
-  nombreComercial:   v => {
+  nombreComercial: v => {
     if (!v || v.trim().length < 2) return 'El nombre comercial debe tener al menos 2 caracteres.';
     if (v.trim().length > 60) return 'Máximo 60 caracteres.';
     return '';
   },
-  tipoDocumento:     v => (!v) ? 'Selecciona el tipo de documento.' : '',
+  tipoDocumento: v => (!v) ? 'Selecciona el tipo de documento.' : '',
   ruc: (v, form) => {
     if (!v || !/^\d+$/.test(v)) return 'El número de documento solo acepta dígitos.';
     const expected = DOC_LENGTHS[form.tipoDocumento];
@@ -49,12 +82,12 @@ const validators = {
     if (v.trim().length > 30)  return 'Máximo 30 caracteres.';
     return '';
   },
-  direccion:  v => {
+  direccion: v => {
     if (!v || v.trim().length < 5) return 'La dirección debe tener al menos 5 caracteres.';
     if (v.trim().length > 100) return 'Máximo 100 caracteres.';
     return '';
   },
-  telefono:   v => {
+  telefono: v => {
     if (!v || v.trim() === '') return 'El teléfono es obligatorio.';
     if (!/^\d{9}$/.test(v.trim())) return 'El teléfono debe tener exactamente 9 dígitos numéricos.';
     return '';
@@ -85,12 +118,33 @@ const validators = {
     if (isNaN(num) || num < 0 || num > 100) return 'El IGV debe ser un número entre 0 y 100.';
     return '';
   },
+  nubefact_ruta_api: (v, form) => {
+    const isNubefact = ['NUBEFACT_DEMO', 'NUBEFACT_PRODUCCION'].includes(form.modo_facturacion);
+    const trimmed = (v || '').trim();
+    if (!isNubefact && !trimmed) return '';
+    if (!trimmed) return 'La Ruta API de Nubefact es obligatoria para el modo seleccionado.';
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'https:') return 'La Ruta API debe iniciar con https://';
+    } catch {
+      return 'Ingresa una URL válida de Nubefact (ej. https://api.nubefact.com/api/v1/...).';
+    }
+    return '';
+  },
+  nubefact_token: (v, form) => {
+    const isNubefact = ['NUBEFACT_DEMO', 'NUBEFACT_PRODUCCION'].includes(form.modo_facturacion);
+    const trimmed = (v || '').trim();
+    if (!isNubefact && !trimmed) return '';
+    if (!trimmed) return 'El Token de Autorización de Nubefact es obligatorio.';
+    if (trimmed.length < 8) return 'El Token de Autorización parece incompleto (mínimo 8 caracteres).';
+    return '';
+  },
 };
 
 const REQUIRED_FIELDS = [
-  'razonSocial','nombreComercial','tipoDocumento','ruc',
-  'distrito','ciudad','direccion',
-  'telefono','codigoEstablecimiento','ubigeo','email','igv'
+  'razonSocial', 'nombreComercial', 'tipoDocumento', 'ruc',
+  'distrito', 'ciudad', 'direccion',
+  'telefono', 'codigoEstablecimiento', 'ubigeo', 'email', 'igv',
 ];
 
 function validateAll(form) {
@@ -102,79 +156,68 @@ function validateAll(form) {
       if (msg) errs[key] = msg;
     }
   });
-  const encMsg = validators.encargado(form.encargado);
+  const encMsg = validators.encargado(form.encargado, form);
   if (encMsg) errs.encargado = encMsg;
+
+  const rutaMsg = validators.nubefact_ruta_api(form.nubefact_ruta_api, form);
+  if (rutaMsg) errs.nubefact_ruta_api = rutaMsg;
+
+  const tokenMsg = validators.nubefact_token(form.nubefact_token, form);
+  if (tokenMsg) errs.nubefact_token = tokenMsg;
+
+  if (['NUBEFACT_DEMO', 'NUBEFACT_PRODUCCION'].includes(form.modo_facturacion) && form.tipoDocumento !== 'RUC') {
+    errs.tipoDocumento = 'Para emitir CPE vía Nubefact la empresa debe estar identificada con RUC (11 dígitos).';
+  }
   return errs;
 }
 
 /* ─────────────────────────────────────────────────────────
-   SUB-COMPONENTS
+   SUB-COMPONENTS (useDS homologated)
    ───────────────────────────────────────────────────────── */
 // eslint-disable-next-line no-unused-vars
-const SectionTitle = ({ icon: Icon, title, theme }) => (
-  <div className={`flex items-center gap-2 mb-4 pb-2 border-b ${theme === 'dark' ? 'border-gray-600 text-white' : 'border-gray-300 text-gray-800'}`}>
-    <Icon className="text-yellow-500" />
-    <h2 className="font-bold text-base uppercase tracking-wider">{title}</h2>
+const SectionTitle = ({ icon: Icon, title, ds, right }) => (
+  <div className={`flex flex-wrap items-center justify-between gap-2 mb-4 pb-2.5 border-b ${ds.divider} ${ds.text}`}>
+    <div className="flex items-center gap-2">
+      <Icon className="text-yellow-500 shrink-0" />
+      <h2 className="font-bold text-sm md:text-base uppercase tracking-wider">{title}</h2>
+    </div>
+    {right && <div className="flex items-center gap-2 flex-wrap">{right}</div>}
   </div>
 );
 
 const Field = ({
   label, name, value, editing, onChange, type = 'text',
-  textarea, theme, required, error,
-  onKeyDown,
-}) => {
-  const labelCls  = theme === 'dark' ? 'text-gray-400' : 'text-gray-500';
-  const valueCls  = theme === 'dark' ? 'text-gray-100' : 'text-gray-900';
-  const inputBase = `w-full px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-1 transition-colors`;
-  const inputOk   = theme === 'dark'
-    ? 'bg-gray-700 border-gray-600 text-white focus:border-yellow-500 focus:ring-yellow-500'
-    : 'bg-white border-gray-300 text-gray-900 focus:border-yellow-500 focus:ring-yellow-500';
-  const inputErr  = 'border-red-500 focus:border-red-500 focus:ring-red-500';
+  textarea, ds, required, error, onKeyDown, maxLength, step, min, max,
+}) => (
+  <div className="flex flex-col gap-1">
+    <label className={`text-xs uppercase tracking-wider font-semibold ${ds.muted}`}>
+      {label}
+      {required && <span className="text-red-400 ml-1">*</span>}
+    </label>
+    {editing ? (
+      <Input
+        as={textarea ? 'textarea' : 'input'}
+        filled
+        type={textarea ? undefined : type}
+        rows={textarea ? 2 : undefined}
+        name={name}
+        value={value ?? ''}
+        onChange={onChange}
+        onKeyDown={onKeyDown}
+        maxLength={maxLength}
+        step={step}
+        min={min}
+        max={max}
+        error={error}
+        className={error ? 'border-red-500 focus:border-red-500' : ''}
+      />
+    ) : (
+      <p className={`text-sm font-medium ${ds.text}`}>{value || '—'}</p>
+    )}
+  </div>
+);
 
-  return (
-    <div className="flex flex-col gap-1">
-      <label className={`text-xs uppercase tracking-wider font-semibold ${labelCls}`}>
-        {label}
-        {required && <span className="text-red-400 ml-1">*</span>}
-      </label>
-      {editing ? (
-        textarea ? (
-          <textarea
-            name={name}
-            value={value ?? ''}
-            onChange={onChange}
-            rows={2}
-            className={`${inputBase} resize-none ${error ? inputErr : inputOk}`}
-          />
-        ) : (
-          <input
-            type={type}
-            name={name}
-            value={value ?? ''}
-            onChange={onChange}
-            onKeyDown={onKeyDown}
-            className={`${inputBase} ${error ? inputErr : inputOk}`}
-          />
-        )
-      ) : (
-        <p className={`text-sm font-medium ${valueCls}`}>{value || '—'}</p>
-      )}
-      {editing && error && (
-        <p className="text-xs text-red-400 mt-0.5">{error}</p>
-      )}
-    </div>
-  );
-};
-
-const DocField = ({ form, editing, onChange, errors, theme }) => {
-  const labelCls  = theme === 'dark' ? 'text-gray-400' : 'text-gray-500';
-  const valueCls  = theme === 'dark' ? 'text-gray-100' : 'text-gray-900';
-  const inputBase = `px-3 py-2 border rounded-lg text-sm focus:outline-none focus:ring-1 transition-colors`;
-  const inputOk   = theme === 'dark'
-    ? 'bg-gray-700 border-gray-600 text-white focus:border-yellow-500 focus:ring-yellow-500'
-    : 'bg-white border-gray-300 text-gray-900 focus:border-yellow-500 focus:ring-yellow-500';
-  const inputErr  = 'border-red-500 focus:border-red-500 focus:ring-red-500';
-
+const DocField = ({ form, editing, onChange, errors, ds }) => {
   const DOC_OPTIONS = [
     { value: 'DNI', label: 'DNI – Persona Natural' },
     { value: 'RUS', label: 'RUS – Régimen Único Simplificado' },
@@ -185,50 +228,57 @@ const DocField = ({ form, editing, onChange, errors, theme }) => {
 
   return (
     <div className="flex flex-col gap-2 md:col-span-2">
-      <label className={`text-xs uppercase tracking-wider font-semibold ${labelCls}`}>
+      <label className={`text-xs uppercase tracking-wider font-semibold ${ds.muted}`}>
         Tipo de Documento / Número
         <span className="text-red-400 ml-1">*</span>
       </label>
 
       {editing ? (
         <>
-          <div className="flex gap-2">
-            <select
-              name="tipoDocumento"
-              value={form.tipoDocumento ?? ''}
-              onChange={onChange}
-              className={`shrink-0 w-64 ${inputBase} ${errors.tipoDocumento ? inputErr : inputOk}`}
-            >
-              <option value="">Seleccionar tipo…</option>
-              {DOC_OPTIONS.map(o => (
-                <option key={o.value} value={o.value}>{o.label}</option>
-              ))}
-            </select>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <div className="sm:w-72 shrink-0">
+              <Input
+                as="select"
+                filled
+                name="tipoDocumento"
+                value={form.tipoDocumento ?? ''}
+                onChange={onChange}
+                className={errors.tipoDocumento ? 'border-red-500 focus:border-red-500' : ''}
+              >
+                <option value="">Seleccionar tipo…</option>
+                {DOC_OPTIONS.map(o => (
+                  <option key={o.value} value={o.value}>{o.label}</option>
+                ))}
+              </Input>
+            </div>
 
-            <input
-              type="text"
-              name="ruc"
-              value={form.ruc ?? ''}
-              onChange={e => {
-                const clean = e.target.value.replace(/\D/g, '');
-                onChange({ target: { name: 'ruc', value: clean } });
-              }}
-              placeholder={
-                form.tipoDocumento === 'DNI' ? '8 dígitos'
-                  : form.tipoDocumento === 'RUS' ? '11 dígitos'
-                  : form.tipoDocumento === 'RUC' ? '11 dígitos'
-                  : 'Número de documento'
-              }
-              maxLength={form.tipoDocumento === 'DNI' ? 8 : 11}
-              className={`flex-1 ${inputBase} ${errors.ruc ? inputErr : inputOk}`}
-            />
+            <div className="flex-1">
+              <Input
+                filled
+                type="text"
+                name="ruc"
+                value={form.ruc ?? ''}
+                onChange={e => {
+                  const clean = e.target.value.replace(/\D/g, '');
+                  onChange({ target: { name: 'ruc', value: clean } });
+                }}
+                placeholder={
+                  form.tipoDocumento === 'DNI' ? '8 dígitos'
+                    : form.tipoDocumento === 'RUS' ? '11 dígitos'
+                    : form.tipoDocumento === 'RUC' ? '11 dígitos'
+                    : 'Número de documento'
+                }
+                maxLength={form.tipoDocumento === 'DNI' ? 8 : 11}
+                className={errors.ruc ? 'border-red-500 focus:border-red-500' : ''}
+              />
+            </div>
           </div>
 
           {errors.tipoDocumento && <p className="text-xs text-red-400">{errors.tipoDocumento}</p>}
           {errors.ruc           && <p className="text-xs text-red-400">{errors.ruc}</p>}
         </>
       ) : (
-        <p className={`text-sm font-medium ${valueCls}`}>
+        <p className={`text-sm font-medium ${ds.text}`}>
           {docOption ? <span className="font-bold text-yellow-500 mr-1">[{docOption.value}]</span> : null}
           {form.ruc || '—'}
         </p>
@@ -237,42 +287,65 @@ const DocField = ({ form, editing, onChange, errors, theme }) => {
   );
 };
 
-const ConfirmModal = ({ onConfirm, onCancel, theme }) => {
-  const cardCls = theme === 'dark' ? 'bg-gray-800 text-white' : 'bg-white text-gray-900';
-  return (
-    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
-      <div className={`w-full max-w-sm rounded-2xl shadow-2xl p-8 flex flex-col items-center gap-6 ${cardCls}`}>
-        <div className="w-14 h-14 rounded-full bg-yellow-500/20 flex items-center justify-center">
-          <FaSave className="text-yellow-500 text-2xl" />
-        </div>
-        <div className="text-center">
-          <h3 className="text-lg font-bold mb-1">¿Estás seguro de los cambios?</h3>
-          <p className={`text-sm ${theme === 'dark' ? 'text-gray-400' : 'text-gray-500'}`}>
-            Esta acción actualizará los datos de la empresa. A continuación deberás confirmar con tu clave.
-          </p>
-        </div>
-        <div className="flex gap-3 w-full">
-          <button onClick={onCancel}
-            className={`flex-1 py-2 rounded-xl border font-semibold transition-colors
-              ${theme === 'dark' ? 'border-gray-600 text-gray-300 hover:bg-gray-700' : 'border-gray-300 text-gray-700 hover:bg-gray-100'}`}>
-            Cancelar
-          </button>
-          <button onClick={onConfirm}
-            className="flex-1 py-2 rounded-xl bg-yellow-500 hover:bg-yellow-400 text-black font-bold transition-colors">
-            Continuar
-          </button>
-        </div>
-      </div>
+const ToggleOption = ({ label, description, checked, disabled, onChange, ds }) => (
+  <div
+    className={`flex items-center justify-between gap-4 rounded-xl border px-4 py-3 transition-colors ${ds.cardFlat} ${disabled ? 'opacity-80' : ''}`}
+  >
+    <div className="min-w-0">
+      <p className={`text-sm font-semibold ${ds.text}`}>{label}</p>
+      {description && <p className={`text-xs mt-0.5 ${ds.muted}`}>{description}</p>}
     </div>
-  );
-};
+    <button
+      type="button"
+      role="switch"
+      aria-checked={Boolean(checked)}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => !disabled && onChange(!checked)}
+      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-500 ${
+        checked ? 'bg-yellow-500' : ds.isDark ? 'bg-gray-600' : 'bg-gray-300'
+      } ${disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`}
+    >
+      <span
+        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+          checked ? 'translate-x-6' : 'translate-x-1'
+        }`}
+      />
+    </button>
+  </div>
+);
 
-const PasswordModal = ({ onConfirm, onCancel, theme }) => {
+const ConfirmModal = ({ onConfirm, onCancel, ds }) => (
+  <div className={`fixed inset-0 ${ds.overlayBg} backdrop-blur-sm flex items-center justify-center z-50 p-4`}>
+    <Card variant="raised" padding="lg" className={`w-full max-w-sm flex flex-col items-center gap-6 ${ds.text}`}>
+      <div className="w-14 h-14 rounded-full bg-yellow-500/20 flex items-center justify-center">
+        <FaSave className="text-yellow-500 text-2xl" />
+      </div>
+      <div className="text-center">
+        <h3 className="text-lg font-bold mb-1">¿Estás seguro de los cambios?</h3>
+        <p className={`text-sm ${ds.muted}`}>
+          Esta acción actualizará los datos fiscales y de Nubefact de la empresa. A continuación deberás confirmar con tu clave.
+        </p>
+      </div>
+      <div className="flex gap-3 w-full">
+        <Btn variant="secondary" fullWidth onClick={onCancel}>Cancelar</Btn>
+        <Btn
+          variant="primary"
+          fullWidth
+          onClick={onConfirm}
+          className="!bg-yellow-500 hover:!bg-yellow-400 !text-black font-bold"
+        >
+          Continuar
+        </Btn>
+      </div>
+    </Card>
+  </div>
+);
+
+const PasswordModal = ({ onConfirm, onCancel, ds }) => {
   const [pwd, setPwd]     = useState('');
   const [error, setError] = useState('');
   const { verifyPassword } = useAuth();
-  const cardCls  = theme === 'dark' ? 'bg-gray-800 text-white' : 'bg-white text-gray-900';
-  const inputCls = theme === 'dark' ? 'bg-gray-700 border-gray-600 text-white' : 'bg-gray-50 border-gray-300 text-gray-900';
 
   const handleSubmit = e => {
     e.preventDefault();
@@ -281,35 +354,35 @@ const PasswordModal = ({ onConfirm, onCancel, theme }) => {
   };
 
   return (
-    <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4">
-      <div className={`w-full max-w-sm rounded-2xl shadow-2xl p-8 flex flex-col gap-5 ${cardCls}`}>
+    <div className={`fixed inset-0 ${ds.overlayBg} backdrop-blur-sm flex items-center justify-center z-50 p-4`}>
+      <Card variant="raised" padding="lg" className={`w-full max-w-sm flex flex-col gap-5 ${ds.text}`}>
         <h3 className="text-lg font-bold text-center">Confirmar identidad</h3>
-        <p className={`text-sm text-center ${theme === 'dark' ? 'text-gray-400' : 'text-gray-500'}`}>
+        <p className={`text-sm text-center ${ds.muted}`}>
           Ingresa tu contraseña para aplicar los cambios.
         </p>
         {error && <p className="text-red-400 text-sm text-center bg-red-500/10 py-2 rounded-xl">{error}</p>}
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-          <input
+          <Input
+            filled
             type="password"
             value={pwd}
             onChange={e => { setPwd(e.target.value); setError(''); }}
             placeholder="Contraseña"
             autoFocus
-            className={`w-full px-4 py-2.5 border rounded-xl focus:outline-none focus:ring-2 focus:ring-yellow-500 text-sm ${inputCls}`}
           />
           <div className="flex gap-3">
-            <button type="button" onClick={onCancel}
-              className={`flex-1 py-2 rounded-xl border font-semibold transition-colors
-                ${theme === 'dark' ? 'border-gray-600 text-gray-300 hover:bg-gray-700' : 'border-gray-300 text-gray-700 hover:bg-gray-100'}`}>
-              Cancelar
-            </button>
-            <button type="submit"
-              className="flex-1 py-2 rounded-xl bg-green-600 hover:bg-green-500 text-white font-bold transition-colors">
+            <Btn type="button" variant="secondary" fullWidth onClick={onCancel}>Cancelar</Btn>
+            <Btn
+              type="submit"
+              variant="primary"
+              fullWidth
+              className="!bg-green-600 hover:!bg-green-500 !text-white font-bold"
+            >
               Confirmar
-            </button>
+            </Btn>
           </div>
         </form>
-      </div>
+      </Card>
     </div>
   );
 };
@@ -321,27 +394,39 @@ const DatosUbi = () => {
   const ds = useDS();
   const { can } = usePermission();
   const { user } = useAuth();
-  const { theme } = useTheme();
   const { empresa, updateEmpresa } = useEmpresa();
   const navigate = useNavigate();
 
-  const [editing, setEditing]           = useState(false);
-  const [form, setForm]                 = useState(empresa);
-  const [errors, setErrors]             = useState({});
-  const [showConfirm, setShowConfirm]   = useState(false);
-  const [showPassword, setShowPassword] = useState(false);
+  const [editing, setEditing]                 = useState(false);
+  const [form, setForm]                       = useState(() => normalizeEmpresaForm(empresa));
+  const [errors, setErrors]                   = useState({});
+  const [showConfirm, setShowConfirm]         = useState(false);
+  const [showPassword, setShowPassword]       = useState(false);
+  const [showNubefactToken, setShowNubefactToken] = useState(false);
 
   const logoInputRef = useRef(null);
 
   const handleChange = e => {
     const { name, value } = e.target;
-    setForm(prev => ({ ...prev, [name]: value }));
+    const nextForm = { ...form, [name]: value };
+    setForm(nextForm);
     const fn = validators[name];
     if (fn) {
-      const updated = { ...form, [name]: value };
-      const msg = fn(value, updated);
+      const msg = fn(value, nextForm);
       setErrors(prev => ({ ...prev, [name]: msg }));
     }
+  };
+
+  const handleBillingModeChange = e => {
+    const nextMode = e.target.value;
+    const nextForm = { ...form, modo_facturacion: nextMode };
+    setForm(nextForm);
+    setErrors(prev => ({
+      ...prev,
+      nubefact_ruta_api: nextMode === 'INTERNO_PRE_FORMALIZACION' ? '' : prev.nubefact_ruta_api,
+      nubefact_token: nextMode === 'INTERNO_PRE_FORMALIZACION' ? '' : prev.nubefact_token,
+      tipoDocumento: nextMode === 'INTERNO_PRE_FORMALIZACION' ? '' : prev.tipoDocumento,
+    }));
   };
 
   const handleLogoUpload = e => {
@@ -363,7 +448,6 @@ const DatosUbi = () => {
   const handleSaveClick = () => {
     if (!can('empresa', 'EDITAR')) return;
     const errs = validateAll(form);
-    if (form.modo_facturacion !== 'INTERNO_PRE_FORMALIZACION' && (!form.usuario_sol_secundario?.trim() || !form.certificado_digital)) errs.sunat = 'Completa el usuario SOL secundario y carga el certificado simulado.';
     setErrors(errs);
     if (Object.keys(errs).length === 0) {
       setShowConfirm(true);
@@ -377,16 +461,42 @@ const DatosUbi = () => {
 
   const handlePasswordConfirmed = () => {
     if (!can('empresa', 'EDITAR')) return;
-    updateEmpresa(form);
-    logAuditAction({ usuario: user.name, sucursalId: user.sucursal_id, modulo: 'EMPRESA', tipoAccion: 'EDITAR', descripcion: 'Actualización de configuración de empresa y modo de facturación', datosPrevios: empresa, datosNuevos: form });
+    const cleanPayload = {
+      ...form,
+      modo_facturacion: normalizeBillingMode(form.modo_facturacion),
+      nubefact_ruta_api: (form.nubefact_ruta_api || '').trim(),
+      nubefact_token: (form.nubefact_token || '').trim(),
+      formato_de_pdf: ['TICKET', 'A4', 'A5'].includes(form.formato_de_pdf) ? form.formato_de_pdf : 'TICKET',
+      enviar_automaticamente_a_la_sunat: Boolean(form.enviar_automaticamente_a_la_sunat),
+      enviar_automaticamente_al_cliente: Boolean(form.enviar_automaticamente_al_cliente),
+    };
+    updateEmpresa(cleanPayload);
+
+    const redact = (obj) => ({
+      ...obj,
+      nubefact_token: obj?.nubefact_token ? '••••••••' : '',
+    });
+    logAuditAction({
+      usuario: user?.name || 'Sistema',
+      sucursalId: user?.sucursal_id ?? user?.sucursalId ?? '1',
+      modulo: 'EMPRESA',
+      tipoAccion: 'EDITAR',
+      descripcion: `Actualización de empresa y configuración Nubefact (${cleanPayload.modo_facturacion} · PDF ${cleanPayload.formato_de_pdf})`,
+      datosPrevios: redact(empresa),
+      datosNuevos: redact(cleanPayload),
+    });
+
+    setForm(cleanPayload);
     setShowPassword(false);
     setEditing(false);
+    setShowNubefactToken(false);
     setErrors({});
   };
 
   const handleCancelEdit = () => {
-    setForm(empresa);
+    setForm(normalizeEmpresaForm(empresa));
     setEditing(false);
+    setShowNubefactToken(false);
     setErrors({});
   };
 
@@ -396,11 +506,20 @@ const DatosUbi = () => {
     value: form[name],
     editing,
     onChange: handleChange,
-    theme,
+    ds,
     required: REQUIRED_FIELDS.includes(name),
     error: errors[name],
     ...extra,
   });
+
+  const isNubefactActive = ['NUBEFACT_DEMO', 'NUBEFACT_PRODUCCION'].includes(form.modo_facturacion);
+  const hasNubefactCreds = Boolean(form.nubefact_ruta_api?.trim() && form.nubefact_token?.trim());
+
+  const modeBadgeProps = form.modo_facturacion === 'NUBEFACT_PRODUCCION'
+    ? { color: 'green', label: 'Nubefact Producción' }
+    : form.modo_facturacion === 'NUBEFACT_DEMO'
+      ? { color: 'blue', label: 'Nubefact Demo' }
+      : { color: 'amber', label: 'Interno · NV01' };
 
   return (
     <div className={`flex flex-col h-full -m-6 ${ds.pageBg}`}>
@@ -409,50 +528,49 @@ const DatosUbi = () => {
         onBack={() => navigate('/principal')}
         right={
           editing ? (
-            <>
-              <button
-                onClick={handleCancelEdit}
-                className={`flex items-center gap-2 px-4 py-2 rounded-xl border font-semibold text-sm transition-colors
-                  ${theme === 'dark' ? 'border-gray-600 text-gray-300 hover:bg-gray-700' : 'border-gray-300 text-gray-700 hover:bg-gray-100'}`}
-              >
-                <FaTimes /> Cancelar
-              </button>
-              <button
+            <div className="flex items-center gap-2">
+              <Btn variant="secondary" size="sm" leftIcon={<FaTimes />} onClick={handleCancelEdit}>
+                Cancelar
+              </Btn>
+              <Btn
+                variant="primary"
+                size="sm"
+                leftIcon={<FaSave />}
                 onClick={handleSaveClick}
-                className="flex items-center gap-2 px-4 py-2 rounded-xl bg-yellow-500 hover:bg-yellow-400 text-black font-bold text-sm transition-colors"
+                className="!bg-yellow-500 hover:!bg-yellow-400 !text-black font-bold"
               >
-                <FaSave /> Guardar Cambios
-              </button>
-            </>
+                Guardar Cambios
+              </Btn>
+            </div>
           ) : (
-            <button
+            <Btn
+              variant="secondary"
+              size="sm"
+              leftIcon={<FaPencilAlt />}
               disabled={!can('empresa', 'EDITAR')}
-              onClick={() => { setForm(empresa); setEditing(true); }}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl font-semibold text-sm transition-colors
-                ${theme === 'dark' ? 'bg-gray-700 hover:bg-gray-600 text-white' : 'bg-white hover:bg-gray-100 text-gray-800 border border-gray-300'}`}
+              onClick={() => { setForm(normalizeEmpresaForm(empresa)); setEditing(true); }}
             >
-              <FaPencilAlt /> Editar
-            </button>
+              Editar
+            </Btn>
           )
         }
       />
 
-      <div className="flex-1 flex flex-col gap-5 px-10 py-6 max-w-4xl mx-auto w-full pb-10 overflow-y-auto">
+      <div className="flex-1 flex flex-col gap-5 px-6 md:px-10 py-6 max-w-4xl mx-auto w-full pb-10 overflow-y-auto">
         {/* CARD 1: Datos Generales */}
-        <div className={`rounded-2xl border p-6 ${ds.cardBg}`}>
-          <SectionTitle icon={FaBuilding} title="Datos Generales de la Empresa" theme={theme} />
+        <Card padding="lg">
+          <SectionTitle icon={FaBuilding} title="Datos Generales de la Empresa" ds={ds} />
 
           <div className="mb-6">
             <label className={`text-xs uppercase tracking-wider font-semibold block mb-2 ${ds.muted}`}>
               <FaImage className="inline mr-1" /> Logo de la Empresa (PNG)
             </label>
             <div className="flex items-start gap-6 flex-wrap">
-              <div className={`w-36 h-36 rounded-xl border-2 border-dashed flex items-center justify-center overflow-hidden flex-shrink-0
-                ${theme === 'dark' ? 'border-gray-600 bg-gray-700' : 'border-gray-300 bg-gray-50'}`}>
+              <div className={`w-36 h-36 rounded-xl border-2 border-dashed flex items-center justify-center overflow-hidden shrink-0 ${ds.cardFlat}`}>
                 {form.logoPath ? (
                   <img src={form.logoPath} alt="Logo empresa" className="w-full h-full object-contain p-2" />
                 ) : (
-                  <FaImage size={38} className={theme === 'dark' ? 'text-gray-500' : 'text-gray-300'} />
+                  <FaImage size={38} className={ds.subtle} />
                 )}
               </div>
 
@@ -462,21 +580,28 @@ const DatosUbi = () => {
                 </p>
                 {editing && (
                   <>
-                    <button
+                    <Btn
                       type="button"
+                      variant="secondary"
+                      size="sm"
+                      leftIcon={<FaUpload />}
                       onClick={() => logoInputRef.current?.click()}
-                      className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-colors
-                        ${theme === 'dark' ? 'bg-gray-700 hover:bg-gray-600 text-white border border-gray-600' : 'bg-gray-100 hover:bg-gray-200 text-gray-800 border border-gray-300'}`}
+                      className="w-fit"
                     >
-                      <FaUpload /> Subir Logo PNG
-                    </button>
-                    <input ref={logoInputRef} type="file" accept="image/png"
-                      onChange={handleLogoUpload} className="hidden" />
+                      Subir Logo PNG
+                    </Btn>
+                    <input
+                      ref={logoInputRef}
+                      type="file"
+                      accept="image/png"
+                      onChange={handleLogoUpload}
+                      className="hidden"
+                    />
                     {form.logoPath && (
                       <button
                         type="button"
                         onClick={() => setForm(prev => ({ ...prev, logoPath: null }))}
-                        className="text-xs text-red-400 hover:text-red-300 text-left"
+                        className="text-xs text-red-400 hover:text-red-300 text-left font-medium"
                       >
                         Eliminar logo
                       </button>
@@ -484,7 +609,7 @@ const DatosUbi = () => {
                   </>
                 )}
                 {!editing && !form.logoPath && (
-                  <p className={`text-sm ${theme === 'dark' ? 'text-gray-500' : 'text-gray-400'}`}>
+                  <p className={`text-sm ${ds.subtle}`}>
                     No se ha cargado ningún logo todavía.
                   </p>
                 )}
@@ -495,90 +620,152 @@ const DatosUbi = () => {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             <Field {...fp('razonSocial', 'Razón Social', { maxLength: 60 })} />
             <Field {...fp('nombreComercial', 'Nombre Comercial', { maxLength: 60 })} />
-            <DocField form={form} editing={editing} onChange={handleChange} errors={errors} theme={theme} />
+            <DocField form={form} editing={editing} onChange={handleChange} errors={errors} ds={ds} />
             <Field {...fp('igv', 'IGV (%)', { type: 'number', step: '0.1', min: '0', max: '100' })} />
           </div>
-        </div>
+        </Card>
 
-        {/* CARD SUNAT: Modo de Facturación, Usuario SOL y Certificado Digital (RF-02 y RN-09) */}
-        <Card className={`space-y-4 ${ds.text}`}>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="font-bold text-sm uppercase tracking-wider">Facturación Electrónica SUNAT (RF-02 / RN-09)</h2>
-              <p className={`text-xs mt-0.5 ${ds.muted}`}>Configura el régimen operativo de emisión de comprobantes y credenciales OSE/SOL.</p>
-            </div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <Badge dot color={form.modo_facturacion === 'SUNAT_PRODUCCION' ? 'green' : form.modo_facturacion === 'SUNAT_BETA' ? 'blue' : 'amber'}>
-                {form.modo_facturacion === 'INTERNO_PRE_FORMALIZACION' ? 'Nota de Venta NV01' : form.modo_facturacion === 'SUNAT_BETA' ? 'SUNAT Beta (Pruebas)' : 'SUNAT Producción (UBL 2.1)'}
-              </Badge>
-              <Badge color={form.certificado_digital ? 'teal' : 'gray'}>
-                {form.certificado_digital ? 'Certificado Activo' : 'Sin Certificado'}
-              </Badge>
-            </div>
-          </div>
+        {/* CARD 2: Integración PSE — Nubefact API JSON V1 */}
+        <Card padding="lg" className={`space-y-5 ${ds.text}`}>
+          <SectionTitle
+            icon={FaCloudUploadAlt}
+            title="Facturación Electrónica — Nubefact API JSON V1"
+            ds={ds}
+            right={
+              <>
+                <Badge dot color={modeBadgeProps.color}>
+                  {modeBadgeProps.label}
+                </Badge>
+                <Badge color="indigo">
+                  PDF: {form.formato_de_pdf || 'TICKET'}
+                </Badge>
+                {isNubefactActive && (
+                  <Badge color={hasNubefactCreds ? 'teal' : 'red'}>
+                    {hasNubefactCreds ? 'API Configurada' : 'Credenciales Incompletas'}
+                  </Badge>
+                )}
+              </>
+            }
+          />
+
+          <p className={`text-xs -mt-2 ${ds.muted}`}>
+            Define si ERSOFT emite comprobantes internos pre-formalización (<strong className={ds.text}>NV01</strong>) o Comprobantes de Pago Electrónicos (<strong className={ds.text}>F001 / B001</strong>) conectados al PSE Nubefact.
+          </p>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <Input
               as="select"
+              filled
               label="Modo de Facturación"
               aria-label="Modo de Facturación"
+              name="modo_facturacion"
               value={form.modo_facturacion || 'INTERNO_PRE_FORMALIZACION'}
               disabled={!editing}
-              onChange={e => {
-                handleChange({ target: { name: 'modo_facturacion', value: e.target.value } });
-                setErrors(prev => ({ ...prev, sunat: '' }));
-              }}
+              onChange={handleBillingModeChange}
             >
-              <option value="INTERNO_PRE_FORMALIZACION">INTERNO_PRE_FORMALIZACION · Nota de Venta NV01</option>
-              <option value="SUNAT_BETA">SUNAT_BETA · Entorno de Homologación</option>
-              <option value="SUNAT_PRODUCCION">SUNAT_PRODUCCION · Emisión Oficial UBL 2.1</option>
+              {BILLING_MODES.map(m => (
+                <option key={m.value} value={m.value}>{m.label}</option>
+              ))}
             </Input>
 
             <Input
-              label="Usuario SOL Secundario"
-              aria-label="Usuario SOL Secundario"
-              name="usuario_sol_secundario"
-              placeholder="Ej. 20123456789MODDATOS"
-              value={form.usuario_sol_secundario || ''}
+              as="select"
+              filled
+              label="Formato de PDF por defecto"
+              aria-label="Formato de PDF por defecto"
+              name="formato_de_pdf"
+              value={form.formato_de_pdf || 'TICKET'}
               disabled={!editing}
-              onChange={e => { handleChange(e); setErrors(prev => ({ ...prev, sunat: '' })); }}
-              maxLength={40}
+              onChange={handleChange}
+            >
+              {PDF_FORMATS.map(fmt => (
+                <option key={fmt.value} value={fmt.value}>{fmt.label}</option>
+              ))}
+            </Input>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <Input
+              filled
+              label={`Ruta API Nubefact${isNubefactActive ? ' *' : ''}`}
+              aria-label="Ruta API Nubefact"
+              name="nubefact_ruta_api"
+              leftIcon={<FaLink size={12} />}
+              placeholder="https://api.nubefact.com/api/v1/..."
+              value={form.nubefact_ruta_api || ''}
+              disabled={!editing}
+              onChange={handleChange}
+              error={errors.nubefact_ruta_api}
               autoComplete="off"
+            />
+
+            <div className="flex flex-col gap-1">
+              <label className={`text-xs font-semibold uppercase tracking-wider ${ds.muted}`}>
+                Token de Autorización{isNubefactActive ? ' *' : ''}
+              </label>
+              <div className="relative flex items-center">
+                <span className={`absolute left-3 pointer-events-none z-10 ${ds.muted}`}>
+                  <FaKey size={12} />
+                </span>
+                <input
+                  type={showNubefactToken ? 'text' : 'password'}
+                  aria-label="Token de Autorización"
+                  name="nubefact_token"
+                  placeholder={editing ? 'Ingresa el Token proporcionado por Nubefact' : 'Sin token configurado'}
+                  value={form.nubefact_token || ''}
+                  disabled={!editing}
+                  onChange={handleChange}
+                  autoComplete="new-password"
+                  className={`w-full border rounded-xl outline-none transition-colors pl-9 pr-10 py-2.5 text-sm ${ds.inputDarkFilled} ${
+                    errors.nubefact_token ? 'border-red-500 focus:border-red-500' : ''
+                  } ${!editing ? 'opacity-75 cursor-not-allowed' : ''}`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowNubefactToken(v => !v)}
+                  disabled={!form.nubefact_token && !editing}
+                  title={showNubefactToken ? 'Ocultar token' : 'Mostrar token'}
+                  aria-label={showNubefactToken ? 'Ocultar token' : 'Mostrar token'}
+                  className={`absolute right-3 p-1 rounded-lg transition-colors ${ds.iconColor} hover:${ds.text} disabled:opacity-40`}
+                >
+                  {showNubefactToken ? <FaEyeSlash size={14} /> : <FaEye size={14} />}
+                </button>
+              </div>
+              {errors.nubefact_token && (
+                <p className="text-red-400 text-xs">{errors.nubefact_token}</p>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+            <ToggleOption
+              label="Enviar automáticamente a SUNAT"
+              description="Despacha el CPE a SUNAT inmediatamente tras generar_comprobante en Nubefact."
+              checked={Boolean(form.enviar_automaticamente_a_la_sunat)}
+              disabled={!editing}
+              onChange={val => setForm(prev => ({ ...prev, enviar_automaticamente_a_la_sunat: val }))}
+              ds={ds}
+            />
+            <ToggleOption
+              label="Enviar automáticamente al cliente"
+              description="Envía el PDF/XML por correo electrónico al cliente si cuenta con email registrado."
+              checked={Boolean(form.enviar_automaticamente_al_cliente)}
+              disabled={!editing}
+              onChange={val => setForm(prev => ({ ...prev, enviar_automaticamente_al_cliente: val }))}
+              ds={ds}
             />
           </div>
 
-          {editing && (
-            <Input
-              type="file"
-              label="Certificado Digital (.pfx / .p12)"
-              aria-label="Certificado Digital"
-              accept=".pfx,.p12"
-              onChange={e => {
-                const file = e.target.files?.[0];
-                if (!file) return;
-                if (!/\.(pfx|p12)$/i.test(file.name) || file.size === 0) {
-                  setErrors(prev => ({ ...prev, sunat: 'Selecciona un certificado .pfx o .p12 no vacío.' }));
-                  e.target.value = '';
-                  return;
-                }
-                setForm(prev => ({ ...prev, certificado_digital: { nombre: file.name, size: file.size, simulado: true, fecha_carga: new Date().toISOString() } }));
-                setErrors(prev => ({ ...prev, sunat: '' }));
-              }}
-            />
+          {form.modo_facturacion === 'INTERNO_PRE_FORMALIZACION' && (
+            <div className={`rounded-xl border px-4 py-2.5 text-xs ${ds.cardFlat} ${ds.muted}`}>
+              En modo <strong className={ds.text}>INTERNO_PRE_FORMALIZACION</strong> solo se emiten Notas de Venta internas (<strong className={ds.text}>NV01</strong>) con estado SUNAT <strong className={ds.text}>NO_APLICA</strong>, sin enviar peticiones externas a Nubefact.
+            </div>
           )}
-
-          <p className={`text-xs ${ds.muted}`}>
-            {form.certificado_digital?.nombre
-              ? `Certificado cargado: ${form.certificado_digital.nombre} (${Math.max(1, Math.round((form.certificado_digital.size || 0) / 1024))} KB)`
-              : 'Sin certificado digital cargado (.pfx / .p12)'}
-            {' · '}Carga simulada local en navegador.
-          </p>
-          {errors.sunat && <p role="alert" className="text-xs text-red-400">{errors.sunat}</p>}
         </Card>
 
-        {/* CARD 2: Ubicación y Contacto */}
-        <div className={`rounded-2xl border p-6 ${ds.cardBg}`}>
-          <SectionTitle icon={FaBuilding} title="Ubicación y Contacto" theme={theme} />
+        {/* CARD 3: Ubicación y Contacto */}
+        <Card padding="lg">
+          <SectionTitle icon={FaBuilding} title="Ubicación y Contacto" ds={ds} />
           <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
             <Field {...fp('direccion', 'Dirección', { maxLength: 100 })} />
             <Field {...fp('distrito', 'Distrito', { maxLength: 30 })} onKeyDown={noDigitsKey} />
@@ -586,24 +773,24 @@ const DatosUbi = () => {
             <Field {...fp('telefono', 'Teléfono (9 dígitos)', { maxLength: 9 })} onKeyDown={onlyDigitsKey} />
             <Field {...fp('codigoEstablecimiento', 'Código Establecimiento (SUNAT)', { maxLength: 4 })} onKeyDown={onlyDigitsKey} />
             <Field {...fp('ubigeo', 'UBIGEO', { maxLength: 6 })} onKeyDown={onlyDigitsKey} />
-            <Field {...fp('email', 'Email', { maxLength: 50 })} type="email" />
+            <Field {...fp('email', 'Email', { maxLength: 50, type: 'email' })} />
             <Field {...fp('encargado', 'Encargado', { maxLength: 40 })} />
           </div>
-        </div>
+        </Card>
       </div>
 
       {showConfirm && (
         <ConfirmModal
           onConfirm={handleConfirmed}
           onCancel={() => setShowConfirm(false)}
-          theme={theme}
+          ds={ds}
         />
       )}
       {showPassword && (
         <PasswordModal
           onConfirm={handlePasswordConfirmed}
           onCancel={() => setShowPassword(false)}
-          theme={theme}
+          ds={ds}
         />
       )}
     </div>

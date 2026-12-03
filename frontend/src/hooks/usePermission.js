@@ -14,6 +14,7 @@ export const usePermission = () => {
   const can = useCallback((modulo, accion) => {
     const aliases = { ventas: 'ventas_caja', caja: 'ventas_caja', promociones: 'ventas_caja', graficos: 'graficos_rendimiento', lotes: 'inventario' };
     const normalizedAction = String(accion || '').trim().toUpperCase();
+    if (modulo === 'transpasos') return roleConfig?.permissions?.inventario?.TRANSPASAR === true;
     if (modulo === 'calendario') {
       return Boolean(
         roleConfig?.permissions?.calendario_global?.[normalizedAction]

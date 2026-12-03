@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useMemo, useState } from 'react';
 import { FaMoneyBillWave, FaPlus } from 'react-icons/fa';
 import { useDS } from '../../hooks/useDS';
 import { useAuth } from '../../context/AuthContext';
@@ -9,32 +9,40 @@ import Btn from '../ui/Btn';
 import Badge from '../ui/Badge';
 import Input from '../ui/Input';
 import EmptyState from '../ui/EmptyState';
+import PaginationBar from '../ui/PaginationBar';
 import NuevaCxPModal from './NuevaCxPModal';
 import {
   MODULO_RBAC, loadSucursales, formatPEN, estadoEfectivo, ESTADO_CUENTA_COLOR,
-  sucursalNombre, selectCls,
+  sucursalNombre, selectCls, cuentaOptionLabel, sugerirCuentaPorMetodo,
 } from './rendicionesUtils';
 
 const ESTADOS = ['TODOS', 'PENDIENTE', 'PARCIAL', 'PAGADO', 'VENCIDO'];
 const METODOS_PAGO = ['Efectivo', 'Transferencia', 'Yape / Plin', 'Tarjeta', 'Depósito en cuenta'];
 
 /* ─── Modal: Registrar Abono / Pago de Cuota ─────────────────────── */
-const AbonoModal = ({ cuenta, esCobro, onClose, onConfirm }) => {
+const AbonoModal = ({ cuenta, esCobro, cuentasFinancieras, onClose, onConfirm }) => {
   const ds = useDS();
   const [monto, setMonto] = useState('');
   const [metodo, setMetodo] = useState(METODOS_PAGO[0]);
   const [referencia, setReferencia] = useState('');
+  const [cuentaFinancieraId, setCuentaFinancieraId] = useState(() => sugerirCuentaPorMetodo(METODOS_PAGO[0], cuentasFinancieras));
   const [error, setError] = useState('');
+
+  const cambiarMetodo = (nuevo) => {
+    setMetodo(nuevo);
+    setCuentaFinancieraId(sugerirCuentaPorMetodo(nuevo, cuentasFinancieras));
+  };
 
   const handleSubmit = (e) => {
     e.preventDefault();
+    if (!cuentaFinancieraId) { setError('Selecciona la cuenta financiera.'); return; }
     const valor = parseFloat(monto);
     if (!valor || valor <= 0) { setError('Ingresa un monto mayor a 0.'); return; }
     if (valor > cuenta.saldo_pendiente + 0.001) {
       setError(`El monto excede el saldo pendiente (${formatPEN(cuenta.saldo_pendiente)}).`);
       return;
     }
-    onConfirm({ monto: valor, metodoPago: metodo, referencia: referencia.trim() });
+    onConfirm({ monto: valor, metodoPago: metodo, referencia: referencia.trim(), cuentaFinancieraId });
   };
 
   return (
@@ -63,9 +71,21 @@ const AbonoModal = ({ cuenta, esCobro, onClose, onConfirm }) => {
           />
           <div className="flex flex-col gap-1">
             <label className={`text-xs font-semibold uppercase tracking-wider ${ds.muted}`}>Método de pago</label>
-            <select value={metodo} onChange={(e) => setMetodo(e.target.value)} className={selectCls(ds)}>
+            <select value={metodo} onChange={(e) => cambiarMetodo(e.target.value)} className={selectCls(ds)}>
               {METODOS_PAGO.map((m) => <option key={m} value={m}>{m}</option>)}
             </select>
+          </div>
+          <div className="flex flex-col gap-1">
+            <label className={`text-xs font-semibold uppercase tracking-wider ${ds.muted}`}>
+              {esCobro ? 'Cuenta financiera destino' : 'Cuenta financiera origen'}
+            </label>
+            <select value={cuentaFinancieraId} onChange={(e) => { setCuentaFinancieraId(e.target.value); setError(''); }} className={selectCls(ds)}>
+              <option value="">Selecciona una cuenta…</option>
+              {cuentasFinancieras.map((c) => <option key={c.id} value={c.id}>{cuentaOptionLabel(c)}</option>)}
+            </select>
+            {cuentasFinancieras.length === 0 && (
+              <p className="text-xs text-amber-500">No hay cuentas financieras activas para esta sucursal. Crea una en la pestaña Cuentas y Bancos.</p>
+            )}
           </div>
           <Input
             label="Referencia (opcional)" value={referencia}
@@ -74,7 +94,7 @@ const AbonoModal = ({ cuenta, esCobro, onClose, onConfirm }) => {
 
           <div className="flex gap-3">
             <Btn type="button" variant="secondary" fullWidth onClick={onClose}>Cancelar</Btn>
-            <Btn type="submit" fullWidth>Confirmar</Btn>
+            <Btn type="submit" fullWidth disabled={cuentasFinancieras.length === 0}>Confirmar</Btn>
           </div>
         </Card>
       </form>
@@ -87,7 +107,7 @@ const CuentasPanel = ({ tipo }) => {
   const ds = useDS();
   const { user } = useAuth();
   const { can, effectiveSucursalId } = usePermission();
-  const { cuentasCobrarPagar, registrarAbonoCuenta } = useFinanzas();
+  const { cuentasCobrarPagar, registrarAbonoCuenta, getCuentasDisponibles } = useFinanzas();
 
   const esCobro = tipo === 'POR_COBRAR';
   const sucursales = useMemo(() => loadSucursales(), []);
@@ -111,10 +131,6 @@ const CuentasPanel = ({ tipo }) => {
     .filter((c) => sucursalFiltro === 'TODAS' || String(c.sucursal_id) === sucursalFiltro)
     .sort((a, b) => String(a.fecha_vencimiento).localeCompare(String(b.fecha_vencimiento))),
   [cuentasCobrarPagar, tipo, estadoFiltro, sucursalFiltro]);
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [estadoFiltro, sucursalFiltro, tipo]);
 
   const totalPages = Math.max(1, Math.ceil(filas.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
@@ -145,7 +161,7 @@ const CuentasPanel = ({ tipo }) => {
             <div className="flex gap-1.5 flex-wrap">
               {ESTADOS.map((e) => (
                 <button
-                  key={e} type="button" onClick={() => setEstadoFiltro(e)}
+                  key={e} type="button" onClick={() => { setEstadoFiltro(e); setCurrentPage(1); }}
                   className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors ${
                     estadoFiltro === e
                       ? 'bg-yellow-500 border-yellow-500 text-black'
@@ -160,7 +176,7 @@ const CuentasPanel = ({ tipo }) => {
           <div className="flex flex-col gap-1 min-w-[180px]">
             <span className={`text-xs font-semibold uppercase tracking-wider ${ds.muted}`}>Sucursal</span>
             <select
-              value={sucursalFiltro} onChange={(e) => setSucursalFiltro(e.target.value)}
+              value={sucursalFiltro} onChange={(e) => { setSucursalFiltro(e.target.value); setCurrentPage(1); }}
               disabled={Boolean(effectiveSucursalId)} className={`${selectCls(ds)} !py-1.5`}
             >
               <option value="TODAS">Todas las sucursales</option>
@@ -242,39 +258,20 @@ const CuentasPanel = ({ tipo }) => {
         )}
 
         {/* Barra de Paginación a 25 registros */}
-        {filas.length > 0 && (
-          <div className={`flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-t ${ds.divider} ${ds.cardBg}`}>
-            <span className={`text-xs font-semibold ${ds.muted}`}>
-              Mostrando {(safePage - 1) * PAGE_SIZE + 1} - {Math.min(safePage * PAGE_SIZE, filas.length)} de {filas.length} registros
-            </span>
-            <div className="flex items-center gap-2">
-              <Btn
-                variant="secondary"
-                size="sm"
-                disabled={safePage <= 1}
-                onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
-              >
-                Anterior
-              </Btn>
-              <span className={`text-xs font-bold px-3 py-1.5 rounded-xl border ${ds.cardFlat} ${ds.text}`}>
-                Página {safePage} de {totalPages}
-              </span>
-              <Btn
-                variant="secondary"
-                size="sm"
-                disabled={safePage >= totalPages}
-                onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
-              >
-                Siguiente
-              </Btn>
-            </div>
-          </div>
-        )}
+        <PaginationBar
+          currentPage={safePage}
+          totalItems={filas.length}
+          pageSize={PAGE_SIZE}
+          onPageChange={setCurrentPage}
+          itemLabel="registros"
+        />
       </Card>
 
       {abonoCuenta && (
         <AbonoModal
+          key={abonoCuenta.id}
           cuenta={abonoCuenta} esCobro={esCobro}
+          cuentasFinancieras={getCuentasDisponibles(abonoCuenta.sucursal_id, abonoCuenta.moneda || 'PEN')}
           onClose={() => setAbonoCuenta(null)} onConfirm={handleConfirm}
         />
       )}

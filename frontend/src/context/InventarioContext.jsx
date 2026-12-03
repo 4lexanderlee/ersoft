@@ -1,5 +1,9 @@
 import React, { createContext, useContext, useState } from 'react';
 import { getVariantLabel } from '../utils/variantUtils';
+import { useAuth } from './AuthContext';
+import { applyTransfer } from '../utils/transferRules';
+import { getAuditLogs } from '../data/simulatedAudit';
+import { loadSucursales } from '../components/rendiciones/rendicionesUtils';
 
 const InventarioContext = createContext();
 export const useInventario = () => useContext(InventarioContext);
@@ -531,6 +535,8 @@ const DEFAULT_KARDEX_MOVIMIENTOS = [
 ];
 
 export const InventarioProvider = ({ children }) => {
+  const { user } = useAuth();
+  const [transpasos, setTranspasos] = useState(() => load('ersoft_transpasos', []));
   const [productos, setProductos] = useState(() => {
     const data = load('ersoft_productos', null);
     if (!data || data.length === 0) {
@@ -604,6 +610,34 @@ export const InventarioProvider = ({ children }) => {
     }
     return data;
   });
+
+  const operarTranspaso = (command) => {
+    const current = {
+      productos: load('ersoft_productos', productos),
+      lotes: load('ersoft_lotes', lotes),
+      almacenes: load('ersoft_almacenes', almacenes),
+      kardexMovimientos: load('ersoft_kardex_movimientos', kardexMovimientos),
+      transpasos: load('ersoft_transpasos', transpasos),
+    };
+    const { next, transfer, audit } = applyTransfer(current, command, user, loadSucursales());
+    const writes = {
+      ersoft_productos: next.productos, ersoft_lotes: next.lotes,
+      ersoft_kardex_movimientos: next.kardexMovimientos, ersoft_transpasos: next.transpasos,
+      ersoft_auditoria_log: [audit, ...getAuditLogs()],
+    };
+    const previous = Object.fromEntries(Object.keys(writes).map(key => [key, localStorage.getItem(key)]));
+    try {
+      Object.entries(writes).forEach(([key, value]) => save(key, value));
+    } catch (error) {
+      Object.entries(previous).forEach(([key, value]) => value === null ? localStorage.removeItem(key) : localStorage.setItem(key, value));
+      throw error;
+    }
+    setProductos(next.productos);
+    setLotes(next.lotes);
+    setKardexMovimientos(next.kardexMovimientos);
+    setTranspasos(next.transpasos);
+    return transfer;
+  };
 
   // ── Kardex Ledger Operations ──────────────────────────────────
   const addKardexMovimiento = (mov) => {
@@ -1162,6 +1196,7 @@ export const InventarioProvider = ({ children }) => {
       .map((i, idx) => {
         const isDecimal = Boolean(i.permite_decimales || ['KGM', 'MTR', 'LTR', 'Kilogramo'].includes(i.unidadMedida));
         const stockVal = isDecimal ? (parseFloat(i.stock) || 0) : (parseInt(i.stock, 10) || 0);
+        const img = i.imagen || i.imagenUrl || null;
         return {
           ...i,
           id: ts + idx,
@@ -1172,17 +1207,27 @@ export const InventarioProvider = ({ children }) => {
           ventas_acumuladas: Number(i.ventas_acumuladas || 0),
           tipoProducto: i.tipoProducto || (i.variantes?.length ? 'VARIANTES' : 'ESTANDAR'),
           variantes: Array.isArray(i.variantes) ? i.variantes : [],
+          imagen: img,
+          imagenUrl: img,
         };
       });
 
     const newServicios = items
       .filter(i => i.tipo === 'Servicio')
-      .map((i, idx) => ({
-        ...i,
-        id: ts + 10000 + idx,
-        precio: parseFloat(i.precio) || 0,
-        ventas_acumuladas: Number(i.ventas_acumuladas || 0),
-      }));
+      .map((i, idx) => {
+        const img = i.imagen || i.imagenUrl || null;
+        return {
+          ...i,
+          id: ts + 10000 + idx,
+          precio: parseFloat(i.precio) || 0,
+          costo: parseFloat(i.costo) || 0,
+          unidadMedida: i.unidadMedida || 'ZZ',
+          sucursalId: i.sucursalId || '1',
+          ventas_acumuladas: Number(i.ventas_acumuladas || 0),
+          imagen: img,
+          imagenUrl: img,
+        };
+      });
 
     if (newProductos.length > 0) {
       const updatedP = [...productos, ...newProductos];
@@ -1204,21 +1249,48 @@ export const InventarioProvider = ({ children }) => {
 
       // Automatically create INVENTARIO_INICIAL entries in kardex ledger for products with stock > 0
       newProductos.forEach(np => {
-        if (np.stock > 0) {
+        const alm = almacenes.find(a => String(a.id) === String(np.almacenId));
+        const lt = lotes.find(l => String(l.id) === String(np.loteId));
+        const almNombre = alm?.nombre || 'Almacén Central';
+        const ltNombre = lt?.nombre || lt?.nombreLote || 'Lote Inicial';
+
+        if (np.tipoProducto === 'VARIANTES' && np.variantes?.length > 0) {
+          np.variantes.forEach(vr => {
+            const vrStock = parseFloat(vr.stock) || 0;
+            if (vrStock > 0) {
+              addKardexMovimiento({
+                productoId: np.id,
+                productoNombre: np.nombre,
+                sku: vr.sku || vr.barcode || np.codigoBarras || `SKU-${np.id}`,
+                variante: getVariantLabel(vr),
+                unidadMedida: np.unidadMedida || 'NIU',
+                almacenId: vr.almacenId || np.almacenId || 101,
+                almacenNombre: almNombre,
+                loteId: vr.loteId || np.loteId || 101,
+                loteNombre: ltNombre,
+                tipoMovimiento: 'INVENTARIO_INICIAL',
+                cantidad: vrStock,
+                costoUnitario: parseFloat(vr.costo != null ? vr.costo : np.costo) || 0,
+                motivo: 'Inventario inicial de variante por importación masiva',
+                usuario: 'Importador Masivo',
+              });
+            }
+          });
+        } else if (np.stock > 0) {
           addKardexMovimiento({
             productoId: np.id,
             productoNombre: np.nombre,
             sku: np.codigoBarras || `SKU-${np.id}`,
-            variante: np.talla || np.color ? `Talla: ${np.talla || '-'} / Color: ${np.color || '-'}` : '-',
+            variante: '-',
             unidadMedida: np.unidadMedida || 'NIU',
             almacenId: np.almacenId || 101,
-            almacenNombre: 'Almacén Central',
+            almacenNombre: almNombre,
             loteId: np.loteId || 101,
-            loteNombre: 'Lote Importación Masiva',
+            loteNombre: ltNombre,
             tipoMovimiento: 'INVENTARIO_INICIAL',
             cantidad: np.stock,
             costoUnitario: np.costo,
-            motivo: 'Carga inicial por importador masivo de catálogo',
+            motivo: 'Inventario inicial por importador masivo de catálogo',
             usuario: 'Importador Masivo',
           });
         }
@@ -1251,6 +1323,7 @@ export const InventarioProvider = ({ children }) => {
   };
 
   const refreshData = () => {
+    setTranspasos(load('ersoft_transpasos', []));
     setProductos(() => {
       const data = load('ersoft_productos', DEFAULT_PRODUCTOS);
       return data.map(p => ({
@@ -1280,6 +1353,7 @@ export const InventarioProvider = ({ children }) => {
 
   return (
     <InventarioContext.Provider value={{
+      transpasos, operarTranspaso,
       productos, addProducto, updateProducto, deleteProducto, isBarcodeInUse,
       bulkUpdateStock,
       servicios, addServicio, updateServicio, deleteServicio,
