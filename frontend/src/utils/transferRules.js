@@ -1,4 +1,4 @@
-import { RBAC_MATRIX } from '../data/rbacMatrix.js';
+import { evaluatePermission, resolveRoleDefinition } from '../data/rbacMatrix.js';
 import { getVariantLabel } from './variantUtils.js';
 import { validateTransferQuantity } from './clientValidations.js';
 
@@ -6,10 +6,9 @@ const same = (a, b) => a != null && b != null && String(a) === String(b);
 const round = n => Math.round(n * 1000) / 1000;
 export const allowsDecimalTransfer = p => Boolean(p.permite_decimales || ['KGM', 'MTR', 'LTR', 'Kilogramo'].includes(p.unidadMedida));
 export function assertTransferAccess(user, branch) {
-  const role = String(user?.rol || user?.role || '').toUpperCase();
-  const config = RBAC_MATRIX[role];
-  if (!config?.permissions.inventario?.TRANSPASAR ||
-      (config.scope !== 'GLOBAL' && !same(user?.sucursal_id ?? user?.sucursalId, branch))) {
+  const config = resolveRoleDefinition(user?.rol || user?.role);
+  if (!evaluatePermission(config, 'inventario', 'TRANSPASAR') ||
+      (config?.scope !== 'GLOBAL' && !same(user?.sucursal_id ?? user?.sucursalId, branch))) {
     throw new Error('No tienes permiso para realizar traspasos en esta sucursal.');
   }
 }

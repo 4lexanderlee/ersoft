@@ -2,8 +2,10 @@ import React, { useMemo, useState } from 'react';
 import { FaPlus, FaReceipt } from 'react-icons/fa';
 import { useDS } from '../../hooks/useDS';
 import { useAuth } from '../../context/AuthContext';
+import { useEmpresa } from '../../context/EmpresaContext';
 import { useFinanzas } from '../../context/FinanzasContext';
 import { usePermission } from '../../hooks/usePermission';
+import { resolveAccountForPaymentMethod } from '../../utils/treasuryLedger';
 import Card from '../ui/Card';
 import Btn from '../ui/Btn';
 import Badge from '../ui/Badge';
@@ -13,7 +15,7 @@ import PaginationBar from '../ui/PaginationBar';
 import GastoRendicionModal from './GastoRendicionModal';
 import {
   loadSucursales, formatPEN, labelCategoria, sucursalNombre,
-  ESTADO_RENDICION_COLOR, selectCls, cuentaOptionLabel,
+  ESTADO_RENDICION_COLOR, selectCls, cuentaOptionLabel, sugerirCuentaPorMetodo,
 } from './rendicionesUtils';
 
 const ESTADOS = ['TODOS', 'PENDIENTE_APROBACION', 'APROBADO', 'RECHAZADO'];
@@ -22,15 +24,22 @@ const ESTADOS = ['TODOS', 'PENDIENTE_APROBACION', 'APROBADO', 'RECHAZADO'];
 const RendicionesGastoPanel = ({ hideCreate = false, branchId = 'TODAS' }) => {
   const ds = useDS();
   const { user } = useAuth();
+  const { metodosPago } = useEmpresa();
   const { can, effectiveSucursalId } = usePermission();
   const { rendicionesGastos, aprobarRechazarRendicion, getCuentasDisponibles } = useFinanzas();
   const sucursales = useMemo(() => loadSucursales(), []);
+  const metodosTesoreria = useMemo(
+    () => metodosPago.filter((m) => m.activo !== false && m.disponible_en_tesoreria !== false),
+    [metodosPago],
+  );
 
   const [estadoFiltro, setEstadoFiltro] = useState('TODOS');
   const [showModal, setShowModal] = useState(false);
   const [rechazando, setRechazando] = useState(null);
   const [aprobando, setAprobando] = useState(null);
+  const [metodoDesembolsoId, setMetodoDesembolsoId] = useState('');
   const [cuentaDesembolsoId, setCuentaDesembolsoId] = useState('');
+  const [cuentaSugeridaId, setCuentaSugeridaId] = useState('');
   const [aprobarError, setAprobarError] = useState('');
   const [motivo, setMotivo] = useState('');
   const [motivoError, setMotivoError] = useState('');
@@ -56,10 +65,38 @@ const RendicionesGastoPanel = ({ hideCreate = false, branchId = 'TODAS' }) => {
 
   const cuentasDesembolso = aprobando ? getCuentasDisponibles(aprobando.sucursal_id, 'PEN') : [];
 
+  const calcularSugerenciaDesembolso = (metodoObj, sucursalId, cuentasDisp) => {
+    if (!metodoObj || cuentasDisp.length === 0) return '';
+    const enrutada = resolveAccountForPaymentMethod(metodoObj, sucursalId, cuentasDisp);
+    if (enrutada && cuentasDisp.some((c) => String(c.id) === String(enrutada.id))) {
+      return String(enrutada.id);
+    }
+    if (metodoObj.es_efectivo) {
+      const ef = cuentasDisp.find((c) => c.tipo_cuenta === 'EFECTIVO');
+      if (ef) return String(ef.id);
+    }
+    return String(sugerirCuentaPorMetodo(metodoObj.nombre, cuentasDisp) || '');
+  };
+
   const abrirAprobacion = (r) => {
     if (!canAprobar) return;
+    const cuentasDisp = getCuentasDisponibles(r.sucursal_id, 'PEN');
+    const primerMetodo = metodosTesoreria[0] || null;
+    const sugerida = calcularSugerenciaDesembolso(primerMetodo, r.sucursal_id, cuentasDisp);
     setAprobando(r);
-    setCuentaDesembolsoId('');
+    setMetodoDesembolsoId(primerMetodo?.id || '');
+    setCuentaDesembolsoId(sugerida);
+    setCuentaSugeridaId(sugerida);
+    setAprobarError('');
+  };
+
+  const cambiarMetodoDesembolso = (nuevoMetodoId) => {
+    setMetodoDesembolsoId(nuevoMetodoId);
+    if (!aprobando) return;
+    const metodoObj = metodosTesoreria.find((m) => String(m.id) === String(nuevoMetodoId)) || null;
+    const sugerida = calcularSugerenciaDesembolso(metodoObj, aprobando.sucursal_id, cuentasDesembolso);
+    setCuentaDesembolsoId(sugerida);
+    setCuentaSugeridaId(sugerida);
     setAprobarError('');
   };
 
@@ -172,13 +209,40 @@ const RendicionesGastoPanel = ({ hideCreate = false, branchId = 'TODAS' }) => {
             </div>
             {aprobarError && <p className="text-sm text-red-400 bg-red-500/10 border border-red-500/25 rounded-xl px-4 py-2">{aprobarError}</p>}
             {cuentasDesembolso.length > 0 ? (
-              <div className="flex flex-col gap-1">
-                <label className={`text-xs font-semibold uppercase tracking-wider ${ds.muted}`}>Cuenta de desembolso (descuenta saldo)</label>
-                <select value={cuentaDesembolsoId} onChange={(e) => { setCuentaDesembolsoId(e.target.value); setAprobarError(''); }} className={selectCls(ds)}>
-                  <option value="">Selecciona una cuenta…</option>
-                  {cuentasDesembolso.map((c) => <option key={c.id} value={c.id}>{cuentaOptionLabel(c)}</option>)}
-                </select>
-                <p className={`text-xs ${ds.muted}`}>Se registrará un EGRESO en el Kardex de Tesorería por {formatPEN(aprobando.monto)}.</p>
+              <div className="flex flex-col gap-3">
+                {metodosTesoreria.length > 0 && (
+                  <div className="flex flex-col gap-1">
+                    <label className={`text-xs font-semibold uppercase tracking-wider ${ds.muted}`}>
+                      Método de pago / desembolso
+                    </label>
+                    <select
+                      value={metodoDesembolsoId}
+                      onChange={(e) => cambiarMetodoDesembolso(e.target.value)}
+                      className={selectCls(ds)}
+                    >
+                      {metodosTesoreria.map((m) => (
+                        <option key={m.id} value={m.id}>{m.nombre}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <label className={`text-xs font-semibold uppercase tracking-wider ${ds.muted}`}>
+                      Cuenta de desembolso (descuenta saldo)
+                    </label>
+                    {cuentaSugeridaId && String(cuentaDesembolsoId) === String(cuentaSugeridaId) && (
+                      <Badge color="teal" size="sm" dot>
+                        Cuenta sugerida por método de pago
+                      </Badge>
+                    )}
+                  </div>
+                  <select value={cuentaDesembolsoId} onChange={(e) => { setCuentaDesembolsoId(e.target.value); setAprobarError(''); }} className={selectCls(ds)}>
+                    <option value="">Selecciona una cuenta…</option>
+                    {cuentasDesembolso.map((c) => <option key={c.id} value={c.id}>{cuentaOptionLabel(c)}</option>)}
+                  </select>
+                  <p className={`text-xs ${ds.muted}`}>Se registrará un EGRESO en el Kardex de Tesorería por {formatPEN(aprobando.monto)}.</p>
+                </div>
               </div>
             ) : (
               <p className="text-xs text-amber-500">No hay cuentas financieras activas en esta sucursal: se aprobará sin descontar saldo.</p>

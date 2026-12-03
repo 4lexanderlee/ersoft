@@ -2,8 +2,10 @@ import React, { useMemo, useState } from 'react';
 import { FaMoneyBillWave, FaPlus } from 'react-icons/fa';
 import { useDS } from '../../hooks/useDS';
 import { useAuth } from '../../context/AuthContext';
+import { useEmpresa } from '../../context/EmpresaContext';
 import { useFinanzas } from '../../context/FinanzasContext';
 import { usePermission } from '../../hooks/usePermission';
+import { resolveAccountForPaymentMethod } from '../../utils/treasuryLedger';
 import Card from '../ui/Card';
 import Btn from '../ui/Btn';
 import Badge from '../ui/Badge';
@@ -17,20 +19,53 @@ import {
 } from './rendicionesUtils';
 
 const ESTADOS = ['TODOS', 'PENDIENTE', 'PARCIAL', 'PAGADO', 'VENCIDO'];
-const METODOS_PAGO = ['Efectivo', 'Transferencia', 'Yape / Plin', 'Tarjeta', 'Depósito en cuenta'];
+
+const resolverCuentaSugeridaTesoreria = (metodoObj, sucursalId, cuentasFinancieras) => {
+  if (!metodoObj) return { id: '', esSugerida: false };
+  const enrutada = resolveAccountForPaymentMethod(metodoObj, sucursalId, cuentasFinancieras);
+  if (enrutada && cuentasFinancieras.some((c) => String(c.id) === String(enrutada.id))) {
+    return { id: String(enrutada.id), esSugerida: true };
+  }
+  if (metodoObj.es_efectivo) {
+    const efectivoSede = cuentasFinancieras.find((c) => c.tipo_cuenta === 'EFECTIVO');
+    if (efectivoSede) return { id: String(efectivoSede.id), esSugerida: true };
+  }
+  const fallbackId = sugerirCuentaPorMetodo(metodoObj.nombre, cuentasFinancieras);
+  return { id: fallbackId ? String(fallbackId) : '', esSugerida: Boolean(fallbackId) };
+};
 
 /* ─── Modal: Registrar Abono / Pago de Cuota ─────────────────────── */
-const AbonoModal = ({ cuenta, esCobro, cuentasFinancieras, onClose, onConfirm }) => {
+const AbonoModal = ({ cuenta, esCobro, cuentasFinancieras, metodosTesoreria, canCambiarCuenta, onClose, onConfirm }) => {
   const ds = useDS();
+  const metodoInicial = metodosTesoreria[0] || null;
+  const sugerenciaInicial = resolverCuentaSugeridaTesoreria(
+    metodoInicial,
+    cuenta.sucursal_id,
+    cuentasFinancieras,
+  );
+
   const [monto, setMonto] = useState('');
-  const [metodo, setMetodo] = useState(METODOS_PAGO[0]);
+  const [metodoId, setMetodoId] = useState(metodoInicial?.id || '');
   const [referencia, setReferencia] = useState('');
-  const [cuentaFinancieraId, setCuentaFinancieraId] = useState(() => sugerirCuentaPorMetodo(METODOS_PAGO[0], cuentasFinancieras));
+  const [cuentaFinancieraId, setCuentaFinancieraId] = useState(sugerenciaInicial.id);
+  const [suggestedAccountId, setSuggestedAccountId] = useState(
+    sugerenciaInicial.esSugerida ? sugerenciaInicial.id : '',
+  );
   const [error, setError] = useState('');
 
-  const cambiarMetodo = (nuevo) => {
-    setMetodo(nuevo);
-    setCuentaFinancieraId(sugerirCuentaPorMetodo(nuevo, cuentasFinancieras));
+  const selectedMetodoObj = metodosTesoreria.find((m) => String(m.id) === String(metodoId)) || null;
+
+  const cambiarMetodo = (nuevoId) => {
+    setMetodoId(nuevoId);
+    const encontrado = metodosTesoreria.find((m) => String(m.id) === String(nuevoId)) || null;
+    const sugerida = resolverCuentaSugeridaTesoreria(
+      encontrado,
+      cuenta.sucursal_id,
+      cuentasFinancieras,
+    );
+    setCuentaFinancieraId(sugerida.id);
+    setSuggestedAccountId(sugerida.esSugerida ? sugerida.id : '');
+    setError('');
   };
 
   const handleSubmit = (e) => {
@@ -42,8 +77,18 @@ const AbonoModal = ({ cuenta, esCobro, cuentasFinancieras, onClose, onConfirm })
       setError(`El monto excede el saldo pendiente (${formatPEN(cuenta.saldo_pendiente)}).`);
       return;
     }
-    onConfirm({ monto: valor, metodoPago: metodo, referencia: referencia.trim(), cuentaFinancieraId });
+    if (selectedMetodoObj?.requiere_referencia && !referencia.trim()) {
+      setError(`El método ${selectedMetodoObj.nombre} exige ingresar N° de operación / referencia.`);
+      return;
+    }
+    const metodoNombre = selectedMetodoObj?.es_efectivo
+      ? 'Efectivo'
+      : (selectedMetodoObj?.nombre || 'Efectivo');
+    onConfirm({ monto: valor, metodoPago: metodoNombre, referencia: referencia.trim(), cuentaFinancieraId });
   };
+
+  const mostrarIndicadorSugerida =
+    Boolean(suggestedAccountId) && String(cuentaFinancieraId) === String(suggestedAccountId);
 
   return (
     <div className={`fixed inset-0 ${ds.overlayBg} backdrop-blur-sm flex items-center justify-center z-50 p-4`}>
@@ -71,15 +116,27 @@ const AbonoModal = ({ cuenta, esCobro, cuentasFinancieras, onClose, onConfirm })
           />
           <div className="flex flex-col gap-1">
             <label className={`text-xs font-semibold uppercase tracking-wider ${ds.muted}`}>Método de pago</label>
-            <select value={metodo} onChange={(e) => cambiarMetodo(e.target.value)} className={selectCls(ds)}>
-              {METODOS_PAGO.map((m) => <option key={m} value={m}>{m}</option>)}
+            <select value={metodoId} onChange={(e) => cambiarMetodo(e.target.value)} className={selectCls(ds)}>
+              {metodosTesoreria.map((m) => <option key={m.id} value={m.id}>{m.nombre}</option>)}
             </select>
           </div>
           <div className="flex flex-col gap-1">
-            <label className={`text-xs font-semibold uppercase tracking-wider ${ds.muted}`}>
-              {esCobro ? 'Cuenta financiera destino' : 'Cuenta financiera origen'}
-            </label>
-            <select value={cuentaFinancieraId} onChange={(e) => { setCuentaFinancieraId(e.target.value); setError(''); }} className={selectCls(ds)}>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <label className={`text-xs font-semibold uppercase tracking-wider ${ds.muted}`}>
+                {esCobro ? 'Cuenta financiera destino' : 'Cuenta financiera origen'}
+              </label>
+              {mostrarIndicadorSugerida && (
+                <Badge color="teal" size="sm" dot>
+                  Cuenta sugerida por método de pago
+                </Badge>
+              )}
+            </div>
+            <select
+              value={cuentaFinancieraId}
+              disabled={!canCambiarCuenta && Boolean(suggestedAccountId)}
+              onChange={(e) => { setCuentaFinancieraId(e.target.value); setError(''); }}
+              className={selectCls(ds)}
+            >
               <option value="">Selecciona una cuenta…</option>
               {cuentasFinancieras.map((c) => <option key={c.id} value={c.id}>{cuentaOptionLabel(c)}</option>)}
             </select>
@@ -88,8 +145,10 @@ const AbonoModal = ({ cuenta, esCobro, cuentasFinancieras, onClose, onConfirm })
             )}
           </div>
           <Input
-            label="Referencia (opcional)" value={referencia}
-            onChange={(e) => setReferencia(e.target.value)} placeholder="N° de operación / recibo"
+            label={selectedMetodoObj?.requiere_referencia ? 'Referencia / N° de operación *' : 'Referencia (opcional)'}
+            value={referencia}
+            onChange={(e) => { setReferencia(e.target.value); setError(''); }}
+            placeholder="N° de operación / recibo"
           />
 
           <div className="flex gap-3">
@@ -106,8 +165,15 @@ const AbonoModal = ({ cuenta, esCobro, cuentasFinancieras, onClose, onConfirm })
 const CuentasPanel = ({ tipo }) => {
   const ds = useDS();
   const { user } = useAuth();
+  const { metodosPago } = useEmpresa();
   const { can, effectiveSucursalId } = usePermission();
   const { cuentasCobrarPagar, registrarAbonoCuenta, getCuentasDisponibles } = useFinanzas();
+
+  const metodosTesoreria = useMemo(
+    () => metodosPago.filter((m) => m.activo !== false && m.disponible_en_tesoreria !== false),
+    [metodosPago],
+  );
+  const canCambiarCuenta = can('cuentas_financieras', 'VER');
 
   const esCobro = tipo === 'POR_COBRAR';
   const sucursales = useMemo(() => loadSucursales(), []);
@@ -272,6 +338,8 @@ const CuentasPanel = ({ tipo }) => {
           key={abonoCuenta.id}
           cuenta={abonoCuenta} esCobro={esCobro}
           cuentasFinancieras={getCuentasDisponibles(abonoCuenta.sucursal_id, abonoCuenta.moneda || 'PEN')}
+          metodosTesoreria={metodosTesoreria}
+          canCambiarCuenta={canCambiarCuenta}
           onClose={() => setAbonoCuenta(null)} onConfirm={handleConfirm}
         />
       )}

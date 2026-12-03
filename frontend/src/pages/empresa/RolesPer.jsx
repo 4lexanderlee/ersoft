@@ -1,464 +1,763 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../context/AuthContext';
 import { useDS } from '../../hooks/useDS';
+import { usePermission } from '../../hooks/usePermission';
 import {
-  FaUserShield, FaSave, FaTimes, FaLock, FaCheck, FaShieldAlt, FaPlus, FaTrash, FaUnlock
+  DEFAULT_USUARIOS_SEED,
+  PERMISSION_CATALOG,
+  PERMISSION_MODULE_ORDER,
+  SYSTEM_ROLES,
+  buildCatalogPermissions,
+  countUsersForRole,
+  getRolePermissionStats,
+  isMasterProtectedPermission,
+  normalizeRoleId,
+  resolveRoleDefinition,
+} from '../../data/rbacMatrix';
+import {
+  FaUserShield,
+  FaSave,
+  FaTimes,
+  FaLock,
+  FaPlus,
+  FaTrash,
+  FaCopy,
+  FaSearch,
+  FaChevronDown,
+  FaChevronRight,
+  FaExclamationTriangle,
+  FaCheckDouble,
+  FaUndo,
+  FaEdit,
+  FaUsers,
+  FaGlobe,
+  FaStore,
+  FaShieldAlt,
 } from 'react-icons/fa';
 import PageHeader from '../../components/ui/PageHeader';
+import Card from '../../components/ui/Card';
+import Btn from '../../components/ui/Btn';
+import Input from '../../components/ui/Input';
+import Badge from '../../components/ui/Badge';
+import EmptyState from '../../components/ui/EmptyState';
+import RefreshButton from '../../components/ui/RefreshButton';
 
-const DEFAULT_ROLES_PERMISOS = {
-  Master: {
-    ventas: { ver: true, crear: true, editar: true, eliminar: true },
-    inventario: { ver: true, crear: true, editar: true, eliminar: true },
-    lotes: { ver: true, crear: true, editar: true, eliminar: true },
-    tbf: { ver: true, crear: true, editar: true, eliminar: true },
-    graficos: { ver: true, crear: true, editar: true, eliminar: true },
-    empresa: { ver: true, crear: true, editar: true, eliminar: true },
-    promociones: { ver: true, crear: true, editar: true, eliminar: true },
-    caja: { ver: true, crear: true, editar: true, eliminar: true },
-    calendario_global: { ver: true, crear: true, editar: true, eliminar: true },
-    calendario_sucursal: { ver: true, crear: true, editar: true, eliminar: true },
-    familias_categorias: { ver: true, crear: true, editar: true, eliminar: true },
-    cotizaciones_pos_crm: { ver: true, crear: true, editar: true, eliminar: true },
-    cuentas_por_pagar_crear: { ver: true, crear: true, editar: true, eliminar: true },
-    desbloquear_terminal_caja: { ver: true, crear: true, editar: true, eliminar: true },
-    reprogramar_calendario: { ver: true, crear: true, editar: true, eliminar: true },
-    cuentas_financieras: { ver: true, crear: true, transferir: true, conciliar: true },
+const ROLE_TEMPLATES = [
+  {
+    label: 'Contador / Finanzas',
+    nombre: 'Contador / Finanzas',
+    descripcion: 'Control contable de CxC, CxP, conciliación bancaria, Estado de Resultados y auditoría.',
+    scope: 'GLOBAL',
+    cloneFromId: 'CAJERO',
+    presetModules: {
+      alcance: ['GLOBAL'],
+      perfil: ['VER', 'EDITAR_DATOS', 'EDITAR_ACCESO'],
+      tbf: ['VER', 'DESCARGAR_CPE', 'CONSULTAR_SUNAT'],
+      tesoreria: [
+        'VER_CXC',
+        'COBRAR_CXC',
+        'VER_CXP',
+        'CREAR_CXP',
+        'PAGAR_CXP',
+        'CREAR_RENDICION',
+        'APROBAR_RENDICION',
+        'VER_BALANCE_INICIAL',
+        'VER_CUENTAS_BANCOS',
+        'TRANSFERIR_FONDOS',
+        'CONCILIAR_MOVIMIENTOS',
+        'VER_PL',
+        'EXPORTAR_PL',
+      ],
+      graficos: ['ACCESO', 'RESUMEN_EJECUTIVO', 'FINANZAS_PL', 'TESORERIA_LIQUIDEZ'],
+      calendario: ['VER_GLOBAL', 'VER_SUCURSAL', 'REPROGRAMAR_FINANZAS'],
+      auditoria: ['VER_SUCURSAL', 'VER_GLOBAL', 'INSPECCIONAR_JSON', 'EXPORTAR_BITACORA'],
+    },
   },
-  Administrador: {
-    ventas: { ver: true, crear: true, editar: true, eliminar: true },
-    inventario: { ver: true, crear: true, editar: true, eliminar: true },
-    lotes: { ver: true, crear: true, editar: true, eliminar: true },
-    tbf: { ver: true, crear: true, editar: true, eliminar: true },
-    graficos: { ver: true, crear: true, editar: true, eliminar: true },
-    empresa: { ver: true, crear: true, editar: true, eliminar: true },
-    promociones: { ver: true, crear: true, editar: true, eliminar: true },
-    caja: { ver: true, crear: true, editar: true, eliminar: true },
-    calendario_global: { ver: true, crear: true, editar: true, eliminar: true },
-    calendario_sucursal: { ver: true, crear: true, editar: true, eliminar: true },
-    familias_categorias: { ver: true, crear: true, editar: true, eliminar: true },
-    cotizaciones_pos_crm: { ver: true, crear: true, editar: true, eliminar: false },
-    cuentas_por_pagar_crear: { ver: true, crear: true, editar: false, eliminar: false },
-    desbloquear_terminal_caja: { ver: false, crear: false, editar: false, eliminar: false },
-    reprogramar_calendario: { ver: true, crear: true, editar: true, eliminar: false },
-    cuentas_financieras: { ver: true, crear: true, transferir: true, conciliar: true },
+  {
+    label: 'Vendedor CRM',
+    nombre: 'Vendedor CRM',
+    descripcion: 'Prospección comercial, embudo de oportunidades, cotizaciones POS y agenda de clientes.',
+    scope: 'SUCURSAL',
+    cloneFromId: 'CAJERO',
+    presetModules: {
+      alcance: ['SUCURSAL'],
+      perfil: ['VER', 'EDITAR_DATOS', 'EDITAR_ACCESO'],
+      ventas_pos: ['ACCESO', 'VENDER_CONTADO', 'COTIZAR_A_CRM'],
+      inventario_catalogo: ['VER_PRODUCTOS'],
+      promociones: ['VER'],
+      graficos: ['ACCESO', 'CLIENTES_CRM'],
+      crm_clientes: [
+        'VER_CLIENTES',
+        'CREAR_EDITAR_CLIENTE',
+        'VER_EMBUDO',
+        'CREAR_EDITAR_OPORTUNIDAD',
+        'ENVIAR_A_POS',
+      ],
+      calendario: ['VER_GLOBAL', 'VER_SUCURSAL', 'GESTIONAR_SUCURSAL', 'REPROGRAMAR_CRM'],
+    },
   },
-  Vendedor: {
-    ventas: { ver: true, crear: true, editar: false, eliminar: false },
-    inventario: { ver: true, crear: false, editar: false, eliminar: false },
-    lotes: { ver: false, crear: false, editar: false, eliminar: false },
-    tbf: { ver: true, crear: true, editar: false, eliminar: false },
-    graficos: { ver: false, crear: false, editar: false, eliminar: false },
-    empresa: { ver: false, crear: false, editar: false, eliminar: false },
-    promociones: { ver: true, crear: false, editar: false, eliminar: false },
-    caja: { ver: true, crear: true, editar: true, eliminar: true },
-    calendario_global: { ver: true, crear: false, editar: false, eliminar: false },
-    calendario_sucursal: { ver: true, crear: true, editar: true, eliminar: false },
-    familias_categorias: { ver: true, crear: false, editar: false, eliminar: false },
-    cotizaciones_pos_crm: { ver: true, crear: true, editar: true, eliminar: false },
-    cuentas_por_pagar_crear: { ver: false, crear: false, editar: false, eliminar: false },
-    desbloquear_terminal_caja: { ver: false, crear: false, editar: false, eliminar: false },
-    reprogramar_calendario: { ver: true, crear: true, editar: true, eliminar: false },
-    cuentas_financieras: { ver: false, crear: false, transferir: false, conciliar: false },
+  {
+    label: 'Auditor Interno',
+    nombre: 'Auditor Interno',
+    descripcion: 'Supervisión transversal en modo lectura de comprobantes, Kardex, tesorería y bitácora.',
+    scope: 'GLOBAL',
+    cloneFromId: 'none',
+    presetModules: {
+      alcance: ['GLOBAL'],
+      perfil: ['VER'],
+      caja: ['VER', 'FILTROS_CAJA_ADMIN'],
+      tbf: ['VER', 'DESCARGAR_CPE', 'CONSULTAR_SUNAT'],
+      inventario_catalogo: ['VER_PRODUCTOS', 'VER_COSTOS_COMPRA'],
+      logistica: ['VER_KARDEX', 'VER_TRASPASOS'],
+      tesoreria: ['VER_CXC', 'VER_CXP', 'VER_BALANCE_INICIAL', 'VER_CUENTAS_BANCOS', 'VER_PL', 'EXPORTAR_PL'],
+      graficos: ['ACCESO', 'RESUMEN_EJECUTIVO', 'FINANZAS_PL', 'TESORERIA_LIQUIDEZ', 'INVENTARIO_COMERCIAL', 'CLIENTES_CRM'],
+      auditoria: ['VER_SUCURSAL', 'VER_GLOBAL', 'INSPECCIONAR_JSON', 'EXPORTAR_BITACORA'],
+    },
   },
-  Cajero: {
-    ventas: { ver: true, crear: true, editar: false, eliminar: false },
-    inventario: { ver: true, crear: false, editar: false, eliminar: false },
-    lotes: { ver: false, crear: false, editar: false, eliminar: false },
-    tbf: { ver: true, crear: true, editar: true, eliminar: false },
-    graficos: { ver: true, crear: false, editar: false, eliminar: false },
-    empresa: { ver: false, crear: false, editar: false, eliminar: false },
-    promociones: { ver: true, crear: false, editar: false, eliminar: false },
-    caja: { ver: true, crear: true, editar: true, eliminar: true },
-    calendario_global: { ver: true, crear: false, editar: false, eliminar: false },
-    calendario_sucursal: { ver: true, crear: false, editar: false, eliminar: false },
-    familias_categorias: { ver: true, crear: false, editar: false, eliminar: false },
-    cotizaciones_pos_crm: { ver: true, crear: true, editar: true, eliminar: false },
-    cuentas_por_pagar_crear: { ver: false, crear: false, editar: false, eliminar: false },
-    desbloquear_terminal_caja: { ver: false, crear: false, editar: false, eliminar: false },
-    reprogramar_calendario: { ver: true, crear: true, editar: true, eliminar: false },
-    cuentas_financieras: { ver: false, crear: false, transferir: false, conciliar: false },
-  },
-  Almacenero: {
-    ventas: { ver: false, crear: false, editar: false, eliminar: false },
-    inventario: { ver: true, crear: true, editar: true, eliminar: false },
-    lotes: { ver: true, crear: true, editar: true, eliminar: true },
-    tbf: { ver: false, crear: false, editar: false, eliminar: false },
-    graficos: { ver: false, crear: false, editar: false, eliminar: false },
-    empresa: { ver: false, crear: false, editar: false, eliminar: false },
-    promociones: { ver: false, crear: false, editar: false, eliminar: false },
-    caja: { ver: false, crear: false, editar: false, eliminar: false },
-    calendario_global: { ver: true, crear: false, editar: false, eliminar: false },
-    calendario_sucursal: { ver: true, crear: false, editar: false, eliminar: false },
-    familias_categorias: { ver: true, crear: true, editar: true, eliminar: true },
-    cotizaciones_pos_crm: { ver: false, crear: false, editar: false, eliminar: false },
-    cuentas_por_pagar_crear: { ver: false, crear: false, editar: false, eliminar: false },
-    desbloquear_terminal_caja: { ver: false, crear: false, editar: false, eliminar: false },
-    reprogramar_calendario: { ver: false, crear: false, editar: false, eliminar: false },
-    cuentas_financieras: { ver: false, crear: false, transferir: false, conciliar: false },
-  },
+];
+
+const buildPresetPermissions = (presetModules, scope) => {
+  const partial = {};
+  for (const modKey of PERMISSION_MODULE_ORDER) {
+    const allowed = presetModules[modKey] || [];
+    partial[modKey] = Object.fromEntries(
+      Object.keys(PERMISSION_CATALOG[modKey].acciones).map((act) => [act, allowed.includes(act)]),
+    );
+  }
+  return buildCatalogPermissions(partial, scope);
 };
 
-const MODULE_LABELS = {
-  ventas: 'Ventas y Facturación',
-  inventario: 'Inventario de Productos',
-  lotes: 'Gestión de Lotes',
-  tbf: 'TBF (Tickets, Boletas y Facturas)',
-  graficos: 'Módulo de Reportes / Gráficos',
-  empresa: 'Configuración de Empresa / Roles',
-  promociones: 'Promociones / Descuentos',
-  caja: 'Gestión de Caja / Turnos',
-  calendario_global: '📅 Calendario Global (Eventos Empresa)',
-  calendario_sucursal: '🏬 Calendario de Sucursal',
-  familias_categorias: 'Catálogo: Familias y Categorías',
-  cotizaciones_pos_crm: 'Cotizaciones POS a CRM',
-  cuentas_por_pagar_crear: 'Crear Cuentas por Pagar (CxP)',
-  desbloquear_terminal_caja: 'Desbloquear Terminal de Caja',
-  reprogramar_calendario: 'Reprogramar Calendario',
-  cuentas_financieras: 'Tesorería: Cuentas y Bancos (Liquidez)',
+const loadStoredUsuarios = () => {
+  try {
+    const raw = localStorage.getItem('ersoft_usuarios');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch {
+    // fallback below
+  }
+  return DEFAULT_USUARIOS_SEED;
 };
 
-const PERMISSION_LABELS = {
-  ver: 'Ver / Listar',
-  crear: 'Crear / Registrar',
-  editar: 'Editar / Modificar',
-  eliminar: 'Anular / Eliminar',
-  transferir: 'Transferir fondos',
-  conciliar: 'Conciliar movimientos',
-};
-
-const BASE_PERMISSION_KEYS = ['ver', 'crear', 'editar', 'eliminar'];
-const MODULE_PERMISSION_KEYS = {
-  cuentas_financieras: ['ver', 'crear', 'transferir', 'conciliar'],
-};
-const permissionKeysFor = (moduleKey) => MODULE_PERMISSION_KEYS[moduleKey] || BASE_PERMISSION_KEYS;
-
-const PasswordModal = ({ onConfirm, onCancel, theme, ds }) => {
-  const [pwd, setPwd]     = useState('');
+const PasswordModal = ({ title = 'Confirmar Identidad', subtitle, onConfirm, onCancel, ds }) => {
+  const [pwd, setPwd] = useState('');
   const [error, setError] = useState('');
-  const { login, user }   = useAuth();
+  const { verifyPassword } = useAuth();
 
-  const handleSubmit = e => {
+  const handleSubmit = (e) => {
     e.preventDefault();
-    const result = login(user.username, pwd);
-    if (result.success) { onConfirm(); }
-    else { setError('Contraseña incorrecta. Inténtalo nuevamente.'); }
+    if (verifyPassword(pwd)) {
+      onConfirm();
+    } else {
+      setError('Contraseña incorrecta. Verifica tus credenciales.');
+    }
   };
 
   return (
     <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4">
-      <div className={`w-full max-w-sm rounded-2xl shadow-2xl p-8 flex flex-col gap-5 ${ds.cardBg} border`}>
-        <h3 className="text-lg font-bold text-center">Confirmar Identidad</h3>
-        <p className={`text-sm text-center ${ds.muted}`}>
-          Ingresa tu contraseña para aplicar los cambios de seguridad.
-        </p>
-        {error && <p className="text-red-400 text-sm text-center bg-red-500/10 py-2 rounded-xl">{error}</p>}
-        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-          <input
-            type="password"
-            value={pwd}
-            onChange={e => { setPwd(e.target.value); setError(''); }}
-            placeholder="Contraseña"
-            autoFocus
-            className={`w-full px-4 py-2.5 border rounded-xl focus:outline-none focus:ring-2 focus:ring-yellow-500 text-sm ${ds.inputCls}`}
-          />
-          <div className="flex gap-3">
-            <button type="button" onClick={onCancel}
-              className={`flex-1 py-2 rounded-xl border font-semibold transition-colors
-                ${theme === 'dark' ? 'border-gray-600 text-gray-300 hover:bg-gray-700' : 'border-gray-300 text-gray-700 hover:bg-gray-100'}`}>
-              Cancelar
-            </button>
-            <button type="submit"
-              className="flex-1 py-2 rounded-xl bg-green-600 hover:bg-green-500 text-white font-bold transition-colors">
-              Confirmar
-            </button>
+      <Card variant="raised" padding="lg" className="w-full max-w-sm flex flex-col gap-5">
+        <div className="flex flex-col items-center gap-2 text-center">
+          <div className="w-11 h-11 rounded-full bg-yellow-500/15 text-yellow-500 flex items-center justify-center">
+            <FaShieldAlt size={18} />
           </div>
-        </form>
-      </div>
-    </div>
-  );
-};
-
-const CreateRoleModal = ({ isOpen, onClose, onCreate, existingRoles, theme, ds }) => {
-  const [roleName, setRoleName] = useState('');
-  const [copyFrom, setCopyFrom] = useState('');
-  const [perms, setPerms] = useState(() => {
-    const initial = {};
-    Object.keys(MODULE_LABELS).forEach(moduleKey => {
-      initial[moduleKey] = { ver: false, crear: false, editar: false, eliminar: false, transferir: false, conciliar: false };
-    });
-    return initial;
-  });
-  const [error, setError] = useState('');
-
-  const handleCopyChange = (value) => {
-    setCopyFrom(value);
-    if (value && value !== 'none') {
-      const source = existingRoles[value];
-      if (source) {
-        const copied = {};
-        Object.keys(MODULE_LABELS).forEach(moduleKey => {
-          copied[moduleKey] = { ...source[moduleKey] };
-        });
-        setPerms(copied);
-      }
-    } else if (value === 'none') {
-      const reset = {};
-      Object.keys(MODULE_LABELS).forEach(moduleKey => {
-        reset[moduleKey] = { ver: false, crear: false, editar: false, eliminar: false, transferir: false, conciliar: false };
-      });
-      setPerms(reset);
-    }
-  };
-
-  const handleLocalToggle = (moduleKey, permKey) => {
-    setPerms(prev => ({
-      ...prev,
-      [moduleKey]: {
-        ...prev[moduleKey],
-        [permKey]: !prev[moduleKey][permKey]
-      }
-    }));
-  };
-
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    const name = roleName.trim();
-    if (!name) {
-      setError('El nombre del rol es obligatorio.');
-      return;
-    }
-    const exists = Object.keys(existingRoles).some(
-      r => r.toLowerCase() === name.toLowerCase()
-    );
-    if (exists) {
-      setError('Ya existe un rol con este nombre.');
-      return;
-    }
-    if (name.length > 25) {
-      setError('El nombre del rol no debe exceder 25 caracteres.');
-      return;
-    }
-    onCreate(name, perms);
-  };
-
-  if (!isOpen) return null;
-
-  return (
-    <div className="fixed inset-0 bg-black/75 flex items-center justify-center z-50 p-4">
-      <div className={`w-full max-w-2xl rounded-3xl shadow-2xl p-6 flex flex-col gap-4 ${ds.cardBg} border max-h-[90vh] overflow-y-auto`}>
-        <div className="flex justify-between items-center border-b pb-3 border-gray-200 dark:border-gray-700">
-          <h3 className="text-lg font-bold">Crear Nuevo Rol</h3>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-200">
-            <FaTimes size={16} />
-          </button>
+          <h3 className={`text-lg font-bold ${ds.text}`}>{title}</h3>
+          <p className={`text-xs ${ds.muted}`}>
+            {subtitle || 'Ingresa tu contraseña para aplicar cambios en la matriz de seguridad RBAC.'}
+          </p>
         </div>
 
         {error && (
-          <p className="text-red-400 text-sm text-center bg-red-500/10 py-2 rounded-xl">
+          <p className="text-red-400 text-xs font-semibold text-center bg-red-500/10 border border-red-500/20 py-2 px-3 rounded-xl">
             {error}
           </p>
         )}
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-          <div className="flex flex-col md:flex-row gap-4">
-            <div className="flex-1 flex flex-col gap-1.5">
-              <label className="text-xs font-semibold text-gray-400 uppercase">Nombre del Rol</label>
-              <input
-                type="text"
-                value={roleName}
-                onChange={e => { setRoleName(e.target.value); setError(''); }}
-                placeholder="ej. Supervisor, Auditor"
-                autoFocus
-                maxLength={25}
-                className={`w-full px-4 py-2.5 border rounded-xl focus:outline-none focus:ring-2 focus:ring-yellow-500 text-sm ${ds.inputCls}`}
-              />
-            </div>
-            <div className="flex-1 flex flex-col gap-1.5">
-              <label className="text-xs font-semibold text-gray-400 uppercase">Copiar Permisos de (Opcional)</label>
-              <select
-                value={copyFrom}
-                onChange={e => handleCopyChange(e.target.value)}
-                className={`w-full px-4 py-2.5 border rounded-xl focus:outline-none focus:ring-2 focus:ring-yellow-500 text-sm ${ds.inputCls}`}
-              >
-                <option value="none">Ninguno (Vacío)</option>
-                {Object.keys(existingRoles).map(r => (
-                  <option key={r} value={r}>{r}</option>
-                ))}
-              </select>
-            </div>
+          <Input
+            type="password"
+            value={pwd}
+            onChange={(e) => {
+              setPwd(e.target.value);
+              setError('');
+            }}
+            placeholder="Contraseña actual"
+            autoFocus
+            filled
+          />
+          <div className="flex gap-3">
+            <Btn type="button" variant="secondary" fullWidth size="sm" onClick={onCancel}>
+              Cancelar
+            </Btn>
+            <Btn
+              type="submit"
+              fullWidth
+              size="sm"
+              className="!bg-yellow-500 !text-black hover:!bg-yellow-400"
+            >
+              Confirmar
+            </Btn>
           </div>
+        </form>
+      </Card>
+    </div>
+  );
+};
 
-          <div className="flex flex-col gap-3 mt-2">
-            <label className="text-xs font-semibold text-gray-400 uppercase">Configurar Permisos Específicos</label>
-            <div className="flex flex-col gap-2.5 max-h-[40vh] overflow-y-auto pr-1">
-              {Object.keys(MODULE_LABELS).map(moduleKey => (
-                <div key={moduleKey} className={`p-3 rounded-xl border ${ds.cardFlat} flex flex-col gap-2`}>
-                  <div className="flex justify-between items-center">
-                    <span className="font-semibold text-xs text-yellow-500">{MODULE_LABELS[moduleKey]}</span>
-                    <span className="text-[9px] font-mono text-gray-400">{moduleKey}</span>
-                  </div>
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-                    {permissionKeysFor(moduleKey).map(permKey => {
-                      const isChecked = perms[moduleKey][permKey];
-                      return (
-                        <label key={permKey} className="flex items-center gap-1.5 text-[11px] cursor-pointer select-none">
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={() => handleLocalToggle(moduleKey, permKey)}
-                            className="w-3.5 h-3.5 rounded border-gray-300 text-yellow-500 focus:ring-yellow-400"
-                          />
-                          <span className={isChecked ? ds.text : ds.muted}>{PERMISSION_LABELS[permKey]}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
+const RoleFormModal = ({
+  mode = 'create',
+  initialCloneId = 'none',
+  targetRole = null,
+  existingRoles = [],
+  isMasterUser = false,
+  onClose,
+  onSubmitRole,
+  ds,
+}) => {
+  const isEdit = mode === 'edit' && targetRole;
+
+  const [nombre, setNombre] = useState(() => (
+    isEdit ? targetRole.nombre : ''
+  ));
+  const [descripcion, setDescripcion] = useState(() => (
+    isEdit ? (targetRole.descripcion || '') : ''
+  ));
+  const [copyFrom, setCopyFrom] = useState(() => (
+    isEdit ? 'keep' : (initialCloneId || 'none')
+  ));
+  const [scope, setScope] = useState(() => {
+    if (isEdit) return targetRole.scope || 'SUCURSAL';
+    if (initialCloneId && initialCloneId !== 'none') {
+      const src = resolveRoleDefinition(initialCloneId, existingRoles);
+      if (src?.scope === 'GLOBAL' && isMasterUser) return 'GLOBAL';
+    }
+    return 'SUCURSAL';
+  });
+  const [templatePermissions, setTemplatePermissions] = useState(null);
+  const [error, setError] = useState('');
+
+  const handleApplyTemplate = (tpl) => {
+    setNombre(tpl.nombre);
+    setDescripcion(tpl.descripcion);
+    const nextScope = tpl.scope === 'GLOBAL' && isMasterUser ? 'GLOBAL' : 'SUCURSAL';
+    setScope(nextScope);
+    setCopyFrom('template');
+    setTemplatePermissions(buildPresetPermissions(tpl.presetModules, nextScope));
+    setError('');
+  };
+
+  const handleCopySourceChange = (val) => {
+    setCopyFrom(val);
+    setTemplatePermissions(null);
+    if (val && val !== 'none') {
+      const src = resolveRoleDefinition(val, existingRoles);
+      if (src) {
+        setScope(src.scope === 'GLOBAL' && isMasterUser ? 'GLOBAL' : 'SUCURSAL');
+        if (!descripcion.trim()) {
+          setDescripcion(`Basado en el perfil ${src.nombre}.`);
+        }
+      }
+    }
+  };
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    const cleanName = nombre.trim();
+    if (!cleanName) {
+      setError('El nombre del rol es obligatorio.');
+      return;
+    }
+    if (cleanName.length > 40) {
+      setError('El nombre del rol no debe exceder 40 caracteres.');
+      return;
+    }
+    const candidateId = normalizeRoleId(cleanName);
+    if (!candidateId) {
+      setError('Ingresa un nombre válido con letras o números.');
+      return;
+    }
+
+    const duplicate = existingRoles.some((r) => {
+      if (isEdit && r.id === targetRole.id) return false;
+      return normalizeRoleId(r.id) === candidateId || normalizeRoleId(r.nombre) === candidateId;
+    });
+    if (duplicate) {
+      setError(`Ya existe un rol registrado como "${cleanName}".`);
+      return;
+    }
+
+    const finalScope = scope === 'GLOBAL' && isMasterUser ? 'GLOBAL' : 'SUCURSAL';
+
+    if (isEdit) {
+      onSubmitRole({
+        mode: 'edit',
+        roleId: targetRole.id,
+        nombre: targetRole.es_sistema ? targetRole.nombre : cleanName,
+        descripcion: descripcion.trim(),
+        scope: targetRole.id === 'MASTER' ? 'GLOBAL' : finalScope,
+      });
+      return;
+    }
+
+    onSubmitRole({
+      mode: 'create',
+      nombre: cleanName,
+      descripcion: descripcion.trim(),
+      scope: finalScope,
+      cloneFromId: copyFrom !== 'none' && copyFrom !== 'template' ? copyFrom : null,
+      permissions: copyFrom === 'template' && templatePermissions
+        ? buildCatalogPermissions(templatePermissions, finalScope)
+        : null,
+    });
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/75 flex items-center justify-center z-50 p-4">
+      <Card variant="raised" padding="md" className="w-full max-w-xl max-h-[92vh] overflow-y-auto flex flex-col gap-4">
+        <div className={`flex justify-between items-center border-b ${ds.divider} pb-3`}>
+          <div>
+            <h3 className={`text-lg font-bold ${ds.text}`}>
+              {isEdit ? `Editar Rol: ${targetRole.nombre}` : 'Nuevo Rol Personalizado'}
+            </h3>
+            <p className={`text-xs ${ds.muted}`}>
+              {isEdit
+                ? 'Actualiza el nombre, descripción o alcance operativo de este perfil.'
+                : 'Crea un rol desde cero, usa una plantilla sugerida o clona permisos desde un rol existente.'}
+            </p>
+          </div>
+          <button type="button" onClick={onClose} className={`${ds.muted} hover:opacity-80`}>
+            <FaTimes size={16} />
+          </button>
+        </div>
+
+        {!isEdit && (
+          <div className="flex flex-col gap-2">
+            <span className={`text-[11px] font-bold uppercase tracking-wider ${ds.muted}`}>
+              Plantillas rápidas sugeridas
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {ROLE_TEMPLATES.map((tpl) => (
+                <button
+                  key={tpl.label}
+                  type="button"
+                  onClick={() => handleApplyTemplate(tpl)}
+                  className={`px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors ${ds.cardFlat} hover:border-yellow-500 ${ds.text}`}
+                >
+                  + {tpl.label}
+                </button>
               ))}
             </div>
           </div>
+        )}
 
-          <div className="flex gap-3 border-t pt-4 mt-2 border-gray-200 dark:border-gray-700">
-            <button type="button" onClick={onClose}
-              className={`flex-1 py-2.5 rounded-xl border font-semibold transition-colors text-sm
-                ${theme === 'dark' ? 'border-gray-600 text-gray-300 hover:bg-gray-700' : 'border-gray-300 text-gray-700 hover:bg-gray-100'}`}>
+        {error && (
+          <p className="text-red-400 text-xs font-semibold text-center bg-red-500/10 border border-red-500/20 py-2 px-3 rounded-xl">
+            {error}
+          </p>
+        )}
+
+        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+          <Input
+            label="Nombre del Rol *"
+            value={nombre}
+            disabled={Boolean(isEdit && targetRole.es_sistema)}
+            onChange={(e) => {
+              setNombre(e.target.value);
+              setError('');
+            }}
+            placeholder="Ej. Contador / Finanzas, Vendedor CRM, Supervisor"
+            maxLength={40}
+            autoFocus={!isEdit || !targetRole.es_sistema}
+          />
+
+          <Input
+            as="textarea"
+            rows={2}
+            label="Descripción funcional"
+            value={descripcion}
+            onChange={(e) => setDescripcion(e.target.value)}
+            placeholder="Describe qué responsabilidades cubre este rol dentro de ERSOFT..."
+            maxLength={160}
+          />
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="flex flex-col gap-1">
+              <label className={`text-xs font-semibold uppercase tracking-wider ${ds.muted}`}>
+                Alcance Operativo
+              </label>
+              <select
+                aria-label="Alcance del rol"
+                value={scope}
+                disabled={!isMasterUser || (isEdit && targetRole.id === 'MASTER')}
+                onChange={(e) => setScope(e.target.value)}
+                className={`w-full px-3 py-2.5 border rounded-xl text-sm focus:outline-none ${ds.inputCls} disabled:opacity-60`}
+              >
+                <option value="SUCURSAL">SUCURSAL (Solo sede asignada)</option>
+                <option value="GLOBAL">GLOBAL (Todas las sucursales)</option>
+              </select>
+              {!isMasterUser && (
+                <span className={`text-[11px] ${ds.muted}`}>
+                  Solo un usuario Master puede otorgar alcance GLOBAL.
+                </span>
+              )}
+            </div>
+
+            {!isEdit && (
+              <div className="flex flex-col gap-1">
+                <label className={`text-xs font-semibold uppercase tracking-wider ${ds.muted}`}>
+                  Base de Permisos (Clonar)
+                </label>
+                <select
+                  aria-label="Clonar permisos desde"
+                  value={copyFrom}
+                  onChange={(e) => handleCopySourceChange(e.target.value)}
+                  className={`w-full px-3 py-2.5 border rounded-xl text-sm focus:outline-none ${ds.inputCls}`}
+                >
+                  <option value="none">Desde cero (Sin permisos activos)</option>
+                  {copyFrom === 'template' && (
+                    <option value="template">Plantilla sugerida preconfigurada</option>
+                  )}
+                  {existingRoles.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      Clonar de: {r.nombre} ({r.es_sistema ? 'Sistema' : 'Personalizado'})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
+          <div className={`flex gap-3 justify-end border-t ${ds.divider} pt-4 mt-1`}>
+            <Btn type="button" variant="secondary" size="sm" onClick={onClose}>
               Cancelar
-            </button>
-            <button type="submit"
-              className="flex-1 py-2.5 rounded-xl bg-yellow-500 hover:bg-yellow-400 text-black font-bold transition-colors text-sm">
-              Crear Rol
-            </button>
+            </Btn>
+            <Btn
+              type="submit"
+              size="sm"
+              leftIcon={isEdit ? <FaSave size={12} /> : <FaPlus size={11} />}
+              className="!bg-yellow-500 !text-black hover:!bg-yellow-400"
+            >
+              {isEdit ? 'Guardar Datos' : 'Crear Rol'}
+            </Btn>
           </div>
         </form>
-      </div>
+      </Card>
     </div>
   );
 };
 
 const RolesPer = () => {
   const ds = useDS();
-  const { theme } = useTheme();
-  const { user } = useAuth();
   const navigate = useNavigate();
-  const isMaster = user?.role === 'Master';
+  const {
+    user,
+    roles = [],
+    createRole,
+    updateRole,
+    deleteRole,
+    refreshRoles,
+  } = useAuth();
+  const { can } = usePermission();
 
-  const loadWithDefaults = (saved) => {
-    // Merge saved perms with defaults so every role always has all module keys
-    const base = { ...DEFAULT_ROLES_PERMISOS, ...(saved || {}) };
-    const merged = {};
-    Object.keys(base).forEach(role => {
-      const defaultPerms = DEFAULT_ROLES_PERMISOS[role] || {};
-      const savedPerms   = base[role] || {};
-      merged[role] = {};
-      Object.keys(MODULE_LABELS).forEach(mk => {
-        merged[role][mk] = {
-          ver: false, crear: false, editar: false, eliminar: false, transferir: false, conciliar: false,
-          ...(defaultPerms[mk] || {}),
-          ...(savedPerms[mk] || {})
-        };
-      });
+  const isMasterUser = user?.rol === 'MASTER' || String(user?.id) === '1';
+  const canManageRoles = isMasterUser || can('empresa', 'GESTIONAR_ROLES');
+
+  const [usuariosSnapshot, setUsuariosSnapshot] = useState(() => loadStoredUsuarios());
+  const [selectedRoleId, setSelectedRoleId] = useState('ADMINISTRADOR');
+
+  // Draft de permisos/alcance por rol cuando el usuario edita checkboxes antes de confirmar guardado
+  const [draftsByRole, setDraftsByRole] = useState({});
+
+  // Filtros y estado de acordeones de los 14 módulos
+  const [searchQuery, setSearchQuery] = useState('');
+  const [moduleFilter, setModuleFilter] = useState('TODOS');
+  const [onlyCritical, setOnlyCritical] = useState(false);
+  const [collapsedModules, setCollapsedModules] = useState({});
+
+  // Modales
+  const [roleModal, setRoleModal] = useState(null); // { mode: 'create' | 'edit', cloneFromId?: string }
+  const [pendingSecurityAction, setPendingSecurityAction] = useState(null);
+  const [feedbackBanner, setFeedbackBanner] = useState(null);
+
+  const activeSavedRole = useMemo(
+    () => resolveRoleDefinition(selectedRoleId, roles) || roles[0] || SYSTEM_ROLES.MASTER,
+    [selectedRoleId, roles],
+  );
+
+  const currentRoleView = useMemo(() => {
+    const draft = draftsByRole[activeSavedRole.id];
+    if (!draft) return activeSavedRole;
+    return {
+      ...activeSavedRole,
+      ...draft,
+      permissions: buildCatalogPermissions(draft.permissions, draft.scope || activeSavedRole.scope),
+    };
+  }, [activeSavedRole, draftsByRole]);
+
+  const hasUnsavedChanges = useMemo(() => {
+    const draft = draftsByRole[activeSavedRole.id];
+    if (!draft) return false;
+    return (
+      draft.scope !== activeSavedRole.scope
+      || JSON.stringify(draft.permissions) !== JSON.stringify(activeSavedRole.permissions)
+    );
+  }, [draftsByRole, activeSavedRole]);
+
+  // ¿El usuario actual puede editar el rol seleccionado?
+  const isRoleReadOnly = useMemo(() => {
+    if (!canManageRoles) return true;
+    if ((activeSavedRole.id === 'MASTER' || activeSavedRole.id === 'ADMINISTRADOR') && !isMasterUser) {
+      return true;
+    }
+    return false;
+  }, [canManageRoles, activeSavedRole.id, isMasterUser]);
+
+  const userCountsByRole = useMemo(() => {
+    const counts = {};
+    roles.forEach((r) => {
+      counts[r.id] = countUsersForRole(r, usuariosSnapshot);
     });
-    return merged;
+    return counts;
+  }, [roles, usuariosSnapshot]);
+
+  const selectedRoleAssignedUsers = userCountsByRole[activeSavedRole.id] || 0;
+  const selectedStats = useMemo(() => getRolePermissionStats(currentRoleView), [currentRoleView]);
+
+  const canResetSystemDefaults = useMemo(() => {
+    if (!activeSavedRole.es_sistema || activeSavedRole.id === 'MASTER' || isRoleReadOnly) return false;
+    const baseSystem = SYSTEM_ROLES[activeSavedRole.id];
+    if (!baseSystem) return false;
+    return JSON.stringify(currentRoleView.permissions) !== JSON.stringify(baseSystem.permissions);
+  }, [activeSavedRole, currentRoleView.permissions, isRoleReadOnly]);
+
+  const notify = (type, message) => {
+    setFeedbackBanner({ type, message });
   };
 
-  const [rolesPermisos, setRolesPermisos] = useState(() => {
-    const saved = localStorage.getItem('ersoft_roles_permisos');
-    return loadWithDefaults(saved ? JSON.parse(saved) : null);
-  });
+  const handleRefreshAll = () => {
+    if (refreshRoles) refreshRoles();
+    setUsuariosSnapshot(loadStoredUsuarios());
+    notify('info', 'Roles y asignaciones sincronizados desde almacenamiento local.');
+  };
 
-  const [selectedRole, setSelectedRole] = useState('Administrador');
-  const [showPassword, setShowPassword] = useState(false);
-  const [tempPermisos, setTempPermisos] = useState(rolesPermisos);
-  const [hasChanges, setHasChanges] = useState(false);
-
-  const [showCreateModal, setShowCreateModal] = useState(false);
-  const [pendingAction, setPendingAction] = useState(null); // { type: 'save' } | { type: 'create', name, perms } | { type: 'delete', name }
-
-  // Re-sincroniza el borrador cuando cambian los permisos guardados (patrón de estado derivado).
-  const [prevRolesPermisos, setPrevRolesPermisos] = useState(rolesPermisos);
-  if (prevRolesPermisos !== rolesPermisos) {
-    setPrevRolesPermisos(rolesPermisos);
-    setTempPermisos(rolesPermisos);
-    setHasChanges(false);
-  }
-
-  const handleToggle = (moduleKey, permKey) => {
-    // Only Master can edit the Administrador and Master roles
-    if ((selectedRole === 'Administrador' || selectedRole === 'Master') && !isMaster) return;
-
-    setTempPermisos(prev => {
-      const currentModulePerms = prev[selectedRole]?.[moduleKey] || { ver: false, crear: false, editar: false, eliminar: false };
-      const updated = {
-        ...prev,
-        [selectedRole]: {
-          ...prev[selectedRole],
-          [moduleKey]: {
-            ...currentModulePerms,
-            [permKey]: !currentModulePerms[permKey],
-          }
-        }
+  const updateDraftForCurrentRole = (updater) => {
+    if (isRoleReadOnly) return;
+    setDraftsByRole((prev) => {
+      const current = prev[activeSavedRole.id] || {
+        scope: activeSavedRole.scope,
+        permissions: structuredClone(activeSavedRole.permissions),
       };
-      setHasChanges(JSON.stringify(updated) !== JSON.stringify(rolesPermisos));
-      return updated;
+      const nextDraft = updater(structuredClone(current));
+      return {
+        ...prev,
+        [activeSavedRole.id]: nextDraft,
+      };
     });
   };
 
-  const handleSave = () => {
-    setPendingAction({ type: 'save' });
-    setShowPassword(true);
+  const handleDiscardChanges = () => {
+    setDraftsByRole((prev) => {
+      const next = { ...prev };
+      delete next[activeSavedRole.id];
+      return next;
+    });
+    setFeedbackBanner(null);
   };
 
-  const handleCreateRole = (name, perms) => {
-    setPendingAction({ type: 'create', name, perms });
-    setShowPassword(true);
-  };
-
-  const handleDeleteRoleClick = (roleName) => {
-    if (['Master', 'Administrador', 'Vendedor', 'Cajero', 'Almacenero'].includes(roleName)) {
-      alert('Los roles del sistema por defecto no pueden ser eliminados.');
+  const handleTogglePermission = (moduleKey, actionKey) => {
+    if (isRoleReadOnly) return;
+    if (activeSavedRole.id === 'MASTER' && isMasterProtectedPermission(moduleKey, actionKey)) {
       return;
     }
-    if (window.confirm(`¿Estás seguro de eliminar el rol "${roleName}"?`)) {
-      setPendingAction({ type: 'delete', name: roleName });
-      setShowPassword(true);
+
+    // Sincronía especial en `alcance`: GLOBAL vs SUCURSAL son mutuamente excluyentes
+    if (moduleKey === 'alcance' && (actionKey === 'GLOBAL' || actionKey === 'SUCURSAL')) {
+      if (activeSavedRole.id === 'MASTER') return;
+      if (actionKey === 'GLOBAL' && !isMasterUser) return;
+      const targetScope = actionKey === 'GLOBAL' ? 'GLOBAL' : 'SUCURSAL';
+      updateDraftForCurrentRole((draft) => ({
+        ...draft,
+        scope: targetScope,
+        permissions: buildCatalogPermissions(draft.permissions, targetScope),
+      }));
+      return;
+    }
+
+    updateDraftForCurrentRole((draft) => {
+      const currentVal = Boolean(draft.permissions?.[moduleKey]?.[actionKey]);
+      draft.permissions[moduleKey][actionKey] = !currentVal;
+      return draft;
+    });
+  };
+
+  const handleToggleWholeModule = (moduleKey, visibleActionKeys) => {
+    if (isRoleReadOnly) return;
+
+    updateDraftForCurrentRole((draft) => {
+      const editableKeys = visibleActionKeys.filter((actKey) => {
+        if (moduleKey === 'alcance' && (actKey === 'GLOBAL' || actKey === 'SUCURSAL')) return false;
+        if (activeSavedRole.id === 'MASTER' && isMasterProtectedPermission(moduleKey, actKey)) return false;
+        return true;
+      });
+
+      if (editableKeys.length === 0) return draft;
+
+      const allChecked = editableKeys.every((actKey) => Boolean(draft.permissions?.[moduleKey]?.[actKey]));
+      const nextValue = !allChecked;
+      editableKeys.forEach((actKey) => {
+        draft.permissions[moduleKey][actKey] = nextValue;
+      });
+      return draft;
+    });
+  };
+
+  const handleRestoreSystemDefaults = () => {
+    const baseSystem = SYSTEM_ROLES[activeSavedRole.id];
+    if (!baseSystem || isRoleReadOnly) return;
+    updateDraftForCurrentRole(() => ({
+      scope: baseSystem.scope,
+      permissions: structuredClone(baseSystem.permissions),
+    }));
+    notify('info', `Se cargaron los permisos predeterminados de ${baseSystem.nombre}. Pulsa Guardar Cambios para confirmar.`);
+  };
+
+  const handleSavePermissionsClick = () => {
+    if (!hasUnsavedChanges || isRoleReadOnly) return;
+    setPendingSecurityAction({
+      type: 'save_permissions',
+      roleId: activeSavedRole.id,
+      scope: currentRoleView.scope,
+      permissions: currentRoleView.permissions,
+    });
+  };
+
+  const handleRoleModalSubmit = (payload) => {
+    setPendingSecurityAction({
+      type: payload.mode === 'edit' ? 'edit_metadata' : 'create_role',
+      payload,
+    });
+  };
+
+  const handleDeleteRoleClick = () => {
+    if (activeSavedRole.es_sistema) {
+      notify('error', `El rol de sistema "${activeSavedRole.nombre}" está protegido y no puede eliminarse.`);
+      return;
+    }
+    if (selectedRoleAssignedUsers > 0) {
+      notify(
+        'error',
+        `No puedes eliminar "${activeSavedRole.nombre}" porque tiene ${selectedRoleAssignedUsers} usuario(s) asignado(s). Reasígnalos primero en Usuarios.`,
+      );
+      return;
+    }
+    if (window.confirm(`¿Confirmas eliminar permanentemente el rol personalizado "${activeSavedRole.nombre}"?`)) {
+      setPendingSecurityAction({
+        type: 'delete_role',
+        roleId: activeSavedRole.id,
+        roleName: activeSavedRole.nombre,
+      });
     }
   };
 
-  const handlePasswordConfirmed = () => {
-    setShowPassword(false);
-    if (!pendingAction) return;
+  const executeConfirmedSecurityAction = () => {
+    const action = pendingSecurityAction;
+    setPendingSecurityAction(null);
+    if (!action) return;
 
-    if (pendingAction.type === 'save') {
-      setRolesPermisos(tempPermisos);
-      localStorage.setItem('ersoft_roles_permisos', JSON.stringify(tempPermisos));
-      setHasChanges(false);
-    } else if (pendingAction.type === 'create') {
-      const updated = {
-        ...rolesPermisos,
-        [pendingAction.name]: pendingAction.perms
-      };
-      setRolesPermisos(updated);
-      localStorage.setItem('ersoft_roles_permisos', JSON.stringify(updated));
-      setSelectedRole(pendingAction.name);
-      setShowCreateModal(false);
-      setHasChanges(false);
-    } else if (pendingAction.type === 'delete') {
-      const updated = { ...rolesPermisos };
-      delete updated[pendingAction.name];
-      setRolesPermisos(updated);
-      localStorage.setItem('ersoft_roles_permisos', JSON.stringify(updated));
-      setSelectedRole('Administrador');
-      setHasChanges(false);
+    try {
+      if (action.type === 'save_permissions') {
+        const saved = updateRole(action.roleId, {
+          scope: action.scope,
+          permissions: action.permissions,
+        });
+        setDraftsByRole((prev) => {
+          const next = { ...prev };
+          delete next[action.roleId];
+          return next;
+        });
+        notify('success', `Permisos de "${saved.nombre}" actualizados y sincronizados en vivo.`);
+      } else if (action.type === 'create_role') {
+        const created = createRole(action.payload);
+        setSelectedRoleId(created.id);
+        setRoleModal(null);
+        notify('success', `Rol personalizado "${created.nombre}" creado correctamente.`);
+      } else if (action.type === 'edit_metadata') {
+        const { roleId, nombre, descripcion, scope } = action.payload;
+        const updated = updateRole(roleId, { nombre, descripcion, scope });
+        setDraftsByRole((prev) => {
+          if (!prev[roleId]) return prev;
+          return {
+            ...prev,
+            [roleId]: {
+              ...prev[roleId],
+              scope: updated.scope,
+              permissions: buildCatalogPermissions(prev[roleId].permissions, updated.scope),
+            },
+          };
+        });
+        setRoleModal(null);
+        notify('success', `Configuración del rol "${updated.nombre}" actualizada.`);
+      } else if (action.type === 'delete_role') {
+        deleteRole(action.roleId, usuariosSnapshot);
+        setDraftsByRole((prev) => {
+          const next = { ...prev };
+          delete next[action.roleId];
+          return next;
+        });
+        setSelectedRoleId('ADMINISTRADOR');
+        notify('success', `El rol "${action.roleName}" fue eliminado del sistema.`);
+      }
+    } catch (err) {
+      notify('error', err?.message || 'Ocurrió un error al procesar el cambio de seguridad.');
     }
-    setPendingAction(null);
   };
 
-  // Administrador & Master are locked for non-Master users
-  const isAdminLocked = (selectedRole === 'Administrador' && !isMaster) || (selectedRole === 'Master' && !isMaster);
-  const isDefaultRole = ['Master', 'Administrador', 'Vendedor', 'Cajero', 'Almacenero'].includes(selectedRole);
+  // Filtrado en tiempo real de los 14 bloques de permisos
+  const visibleModules = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+
+    return PERMISSION_MODULE_ORDER
+      .filter((modKey) => moduleFilter === 'TODOS' || moduleFilter === modKey)
+      .map((modKey) => {
+        const modDef = PERMISSION_CATALOG[modKey];
+        const modMatchesQuery = !q
+          || modDef.etiqueta.toLowerCase().includes(q)
+          || modDef.descripcion.toLowerCase().includes(q)
+          || modDef.codigo.toLowerCase().includes(q);
+
+        const filteredActions = Object.values(modDef.acciones).filter((act) => {
+          if (onlyCritical && !act.es_sensible) return false;
+          if (!q || modMatchesQuery) return true;
+          return (
+            act.etiqueta.toLowerCase().includes(q)
+            || act.descripcion.toLowerCase().includes(q)
+            || act.codigo.toLowerCase().includes(q)
+          );
+        });
+
+        return {
+          ...modDef,
+          filteredActions,
+        };
+      })
+      .filter((mod) => mod.filteredActions.length > 0);
+  }, [searchQuery, moduleFilter, onlyCritical]);
+
+  const toggleCollapseModule = (modKey) => {
+    setCollapsedModules((prev) => ({
+      ...prev,
+      [modKey]: !prev[modKey],
+    }));
+  };
+
+  const setAllCollapsed = (collapsed) => {
+    const next = {};
+    PERMISSION_MODULE_ORDER.forEach((k) => {
+      next[k] = collapsed;
+    });
+    setCollapsedModules(next);
+  };
 
   return (
     <div className={`flex flex-col h-full -m-6 ${ds.pageBg}`}>
@@ -466,165 +765,562 @@ const RolesPer = () => {
         backLabel="Volver al menú"
         onBack={() => navigate('/principal')}
         right={
-          <div className="flex gap-2">
-            <button
-              onClick={() => setShowCreateModal(true)}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gray-800 hover:bg-gray-700 text-white font-bold text-sm transition-colors border border-gray-700"
-            >
-              <FaPlus size={10} /> Crear Rol
-            </button>
-            {hasChanges && (
-              <button
-                onClick={handleSave}
-                className="flex items-center gap-2 px-4 py-2 rounded-xl bg-yellow-500 hover:bg-yellow-400 text-black font-bold text-sm transition-colors animate-pulse"
+          <div className="flex flex-wrap items-center gap-2.5">
+            <RefreshButton onRefresh={handleRefreshAll} />
+            {canManageRoles && (
+              <Btn
+                size="sm"
+                variant="secondary"
+                leftIcon={<FaPlus size={10} />}
+                onClick={() => setRoleModal({ mode: 'create', cloneFromId: 'none' })}
+                className="!rounded-xl"
               >
-                <FaSave size={13} /> Guardar Permisos
-              </button>
+                + Nuevo Rol
+              </Btn>
+            )}
+            {hasUnsavedChanges && (
+              <>
+                <Btn
+                  size="sm"
+                  variant="ghost"
+                  leftIcon={<FaUndo size={11} />}
+                  onClick={handleDiscardChanges}
+                  className="!rounded-xl"
+                >
+                  Descartar
+                </Btn>
+                <Btn
+                  size="sm"
+                  leftIcon={<FaSave size={12} />}
+                  onClick={handleSavePermissionsClick}
+                  className="!bg-yellow-500 !text-black hover:!bg-yellow-400 !rounded-xl"
+                >
+                  Guardar Permisos
+                </Btn>
+              </>
             )}
           </div>
         }
       />
 
-      <div className="flex-1 flex flex-col gap-6 px-10 py-6 max-w-7xl mx-auto w-full pb-10 overflow-y-auto">
-        <div className="flex items-center justify-between pb-2 border-b border-gray-300 dark:border-gray-600 text-gray-800 dark:text-white">
+      <div className="flex-1 flex flex-col gap-6 px-6 md:px-10 py-6 max-w-7xl mx-auto w-full pb-12 overflow-y-auto">
+        {/* Title Row */}
+        <div className={`flex flex-wrap items-center justify-between gap-3 pb-3 border-b ${ds.divider}`}>
+          <div className="flex items-center gap-2.5">
+            <FaUserShield className="text-yellow-500 text-lg" />
+            <div>
+              <h2 className={`font-bold text-base uppercase tracking-wider ${ds.text}`}>
+                Gobierno RBAC: Roles y Matriz de Permisos
+              </h2>
+              <p className={`text-xs ${ds.muted}`}>
+                14 dominios funcionales de ERSOFT v1.1.0 sincronizados en vivo con Usuarios y sesiones activas.
+              </p>
+            </div>
+          </div>
           <div className="flex items-center gap-2">
-            <FaUserShield className="text-yellow-500" />
-            <h2 className="font-bold text-base uppercase tracking-wider">Roles y Permisos del Sistema</h2>
+            <Badge color="amber">{roles.filter((r) => r.es_sistema).length} Sistema</Badge>
+            <Badge color="teal">{roles.filter((r) => !r.es_sistema).length} Personalizados</Badge>
           </div>
         </div>
 
-        <div className="flex flex-col md:flex-row gap-6 items-start">
-          {/* Roles Side Rows List */}
-          <div className="w-full md:w-64 shrink-0 flex flex-col gap-2">
-            <h3 className={`text-[10px] uppercase tracking-wider font-bold ${ds.muted} mb-1`}>Seleccionar Rol</h3>
-            <div className="flex flex-col gap-2 max-h-[50vh] md:max-h-none overflow-y-auto pr-1">
-              {Object.keys(rolesPermisos).map(role => {
-                const isSelected = selectedRole === role;
-                const isSystem = ['Master', 'Administrador', 'Vendedor', 'Cajero', 'Almacenero'].includes(role);
+        {/* Feedback Banner */}
+        {feedbackBanner && (
+          <Card
+            variant="flat"
+            padding="sm"
+            className={`flex items-center justify-between gap-3 text-xs font-medium ${
+              feedbackBanner.type === 'error'
+                ? 'border-red-500/40 text-red-400 bg-red-500/10'
+                : feedbackBanner.type === 'success'
+                  ? 'border-green-500/40 text-green-500 bg-green-500/10'
+                  : ''
+            }`}
+          >
+            <span>{feedbackBanner.message}</span>
+            <button
+              type="button"
+              onClick={() => setFeedbackBanner(null)}
+              className="opacity-70 hover:opacity-100"
+            >
+              <FaTimes size={12} />
+            </button>
+          </Card>
+        )}
+
+        <div className="flex flex-col lg:flex-row gap-6 items-start">
+          {/* ═══ LISTA LATERAL DE ROLES ═══ */}
+          <div className="w-full lg:w-80 shrink-0 flex flex-col gap-3">
+            <div className="flex items-center justify-between">
+              <h3 className={`text-xs uppercase tracking-wider font-bold ${ds.muted}`}>
+                Perfiles Definidos ({roles.length})
+              </h3>
+              {canManageRoles && (
+                <button
+                  type="button"
+                  onClick={() => setRoleModal({ mode: 'create', cloneFromId: activeSavedRole.id })}
+                  className="text-xs font-semibold text-yellow-500 hover:underline inline-flex items-center gap-1"
+                >
+                  <FaCopy size={10} /> Clonar actual
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2.5">
+              {roles.map((roleItem) => {
+                const isSelected = activeSavedRole.id === roleItem.id;
+                const effectiveView = draftsByRole[roleItem.id]
+                  ? {
+                      ...roleItem,
+                      scope: draftsByRole[roleItem.id].scope,
+                      permissions: draftsByRole[roleItem.id].permissions,
+                    }
+                  : roleItem;
+                const stats = getRolePermissionStats(effectiveView);
+                const assignedCount = userCountsByRole[roleItem.id] || 0;
+                const roleHasDraft = Boolean(draftsByRole[roleItem.id])
+                  && (
+                    draftsByRole[roleItem.id].scope !== roleItem.scope
+                    || JSON.stringify(draftsByRole[roleItem.id].permissions) !== JSON.stringify(roleItem.permissions)
+                  );
+
                 return (
                   <button
-                    key={role}
-                    onClick={() => setSelectedRole(role)}
-                    className={`w-full text-left px-4 py-3 rounded-xl font-bold text-sm transition-all border flex items-center justify-between group
-                      ${isSelected
-                        ? 'bg-yellow-500 border-yellow-500 text-black shadow-lg shadow-yellow-500/10'
-                        : theme === 'dark'
-                          ? 'bg-gray-800 border-gray-700 text-gray-300 hover:bg-gray-750'
-                          : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50'
-                      }`}
+                    key={roleItem.id}
+                    type="button"
+                    onClick={() => setSelectedRoleId(roleItem.id)}
+                    className={`w-full text-left p-3.5 rounded-2xl border transition-all flex flex-col gap-2 ${
+                      isSelected
+                        ? 'border-yellow-500 ring-2 ring-yellow-500/25 bg-yellow-500/10'
+                        : `${ds.cardBg} hover:border-yellow-500/50`
+                    }`}
                   >
-                    <span>{role}</span>
-                    <span className={`text-[9px] px-1.5 py-0.5 rounded font-mono uppercase font-bold tracking-wider transition-colors
-                      ${isSelected
-                        ? 'bg-black/20 text-black'
-                        : isSystem
-                          ? 'bg-gray-500/10 text-gray-400 dark:text-gray-500 group-hover:text-gray-300'
-                          : 'bg-yellow-500/10 text-yellow-600 dark:text-yellow-400'
-                      }`}
-                    >
-                      {isSystem ? 'Sist' : 'Pers'}
-                    </span>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className={`font-bold text-sm truncate ${ds.text}`}>
+                            {roleItem.nombre}
+                          </span>
+                          {roleHasDraft && (
+                            <span className="w-2 h-2 rounded-full bg-yellow-500 shrink-0" title="Cambios sin guardar" />
+                          )}
+                        </div>
+                        <p className={`text-[11px] line-clamp-1 ${ds.muted}`}>
+                          {roleItem.descripcion || 'Sin descripción'}
+                        </p>
+                      </div>
+                      <Badge color={roleItem.es_sistema ? 'amber' : 'teal'}>
+                        {roleItem.es_sistema ? 'Sistema' : 'Personalizado'}
+                      </Badge>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
+                      <Badge color={effectiveView.scope === 'GLOBAL' ? 'indigo' : 'blue'}>
+                        {effectiveView.scope === 'GLOBAL' ? (
+                          <>
+                            <FaGlobe size={9} /> GLOBAL
+                          </>
+                        ) : (
+                          <>
+                            <FaStore size={9} /> SUCURSAL
+                          </>
+                        )}
+                      </Badge>
+
+                      <div className={`flex items-center gap-2.5 text-[11px] font-medium ${ds.muted}`}>
+                        <span>
+                          <strong className={ds.text}>{stats.active}</strong>/{stats.maxSelectable} perm.
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <FaUsers size={10} /> {assignedCount}
+                        </span>
+                      </div>
+                    </div>
                   </button>
                 );
               })}
             </div>
           </div>
 
-          {/* Permissions Grid */}
-          <div className={`flex-1 rounded-2xl border p-6 ${ds.cardBg} w-full`}>
-            <div className="flex justify-between items-start mb-6 gap-4">
-              <div>
-                <h3 className={`text-lg font-bold ${ds.text}`}>Permisos para {selectedRole}</h3>
-                <p className={`text-xs ${ds.muted}`}>
-                  {isAdminLocked
-                    ? 'El rol de Administrador tiene acceso total. Solo el Master puede modificar sus permisos.'
-                    : selectedRole === 'Administrador' && isMaster
-                    ? 'Como Master puedes ajustar los permisos del Administrador. Los cambios requieren confirmación de contraseña.'
-                    : 'Habilita o deshabilita los permisos correspondientes de acceso a cada módulo.'}
-                </p>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {!isDefaultRole && (
-                  <button
-                    onClick={() => handleDeleteRoleClick(selectedRole)}
-                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl bg-red-500/10 hover:bg-red-500/25 text-red-500 transition-colors border border-red-500/20"
-                    title="Eliminar este Rol"
-                  >
-                    <FaTrash size={10} /> Eliminar Rol
-                  </button>
-                )}
-                {isAdminLocked && (
-                  <span className="flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded-full bg-yellow-500/10 text-yellow-600 dark:text-yellow-400">
-                    <FaLock size={10} /> Solo Master
-                  </span>
-                )}
-                {selectedRole === 'Administrador' && isMaster && (
-                  <span className="flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded-full bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
-                    <FaUnlock size={10} /> Editable (Master)
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-4">
-              {Object.keys(MODULE_LABELS).map(moduleKey => (
-                <div
-                  key={moduleKey}
-                  className={`p-4 rounded-xl border ${ds.cardFlat} flex flex-col lg:flex-row lg:items-center justify-between gap-4`}
-                >
-                  <div className="shrink-0">
-                    <h4 className={`font-semibold text-sm ${ds.text}`}>{MODULE_LABELS[moduleKey]}</h4>
-                    <span className="text-[10px] text-gray-400 uppercase font-mono">{moduleKey}</span>
+          {/* ═══ PANEL PRINCIPAL DE MATRIZ ═══ */}
+          <div className="flex-1 w-full min-w-0 flex flex-col gap-4">
+            {/* Cabecera del rol seleccionado */}
+            <Card padding="md" className="flex flex-col gap-4">
+              <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className={`text-xl font-bold ${ds.text}`}>{currentRoleView.nombre}</h3>
+                    <Badge color={currentRoleView.es_sistema ? 'amber' : 'teal'} size="md">
+                      {currentRoleView.es_sistema ? 'Sistema' : 'Personalizado'}
+                    </Badge>
+                    <Badge color={currentRoleView.scope === 'GLOBAL' ? 'indigo' : 'blue'} size="md">
+                      Alcance {currentRoleView.scope}
+                    </Badge>
+                    <Badge color="green" size="md">
+                      {selectedStats.active} / {selectedStats.maxSelectable} activos
+                    </Badge>
+                    <Badge color="red" size="md">
+                      {selectedStats.criticalActive} críticos
+                    </Badge>
+                    <Badge color="gray" size="md">
+                      {selectedRoleAssignedUsers} usuario(s)
+                    </Badge>
                   </div>
 
-                  <div className="grid grid-cols-2 md:flex items-center gap-4 md:gap-6">
-                    {permissionKeysFor(moduleKey).map(permKey => {
-                      const isChecked = tempPermisos[selectedRole]?.[moduleKey]?.[permKey] ?? false;
-                      const isDisabled = isAdminLocked;
+                  <p className={`text-xs ${ds.muted}`}>
+                    {currentRoleView.descripcion || 'Configura los accesos operativos y críticos de este rol.'}
+                  </p>
+                </div>
 
-                      return (
-                        <label
-                          key={permKey}
-                          className={`flex items-center gap-2 text-xs font-medium cursor-pointer select-none transition-colors
-                            ${isDisabled ? 'cursor-not-allowed opacity-50' : ''}
-                            ${isChecked ? ds.text : ds.muted}
-                          `}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            disabled={isDisabled}
-                            onChange={() => handleToggle(moduleKey, permKey)}
-                            className="w-4 h-4 rounded border-gray-300 text-yellow-500 focus:ring-yellow-400 dark:border-gray-600 dark:bg-gray-700"
-                          />
-                          <span>{PERMISSION_LABELS[permKey]}</span>
-                        </label>
-                      );
-                    })}
+                {/* Acciones de gestión del rol */}
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {canManageRoles && (
+                    <Btn
+                      size="sm"
+                      variant="secondary"
+                      leftIcon={<FaCopy size={11} />}
+                      onClick={() => setRoleModal({ mode: 'create', cloneFromId: activeSavedRole.id })}
+                      className="!rounded-xl"
+                    >
+                      Clonar
+                    </Btn>
+                  )}
+
+                  {!isRoleReadOnly && (
+                    <Btn
+                      size="sm"
+                      variant="secondary"
+                      leftIcon={<FaEdit size={11} />}
+                      onClick={() => setRoleModal({ mode: 'edit' })}
+                      className="!rounded-xl"
+                    >
+                      Editar Rol
+                    </Btn>
+                  )}
+
+                  {canResetSystemDefaults && (
+                    <Btn
+                      size="sm"
+                      variant="ghost"
+                      leftIcon={<FaUndo size={11} />}
+                      onClick={handleRestoreSystemDefaults}
+                      className="!rounded-xl"
+                    >
+                      Restaurar Base
+                    </Btn>
+                  )}
+
+                  {!activeSavedRole.es_sistema && canManageRoles && (
+                    <Btn
+                      size="sm"
+                      variant="danger"
+                      disabled={selectedRoleAssignedUsers > 0}
+                      leftIcon={<FaTrash size={11} />}
+                      onClick={handleDeleteRoleClick}
+                      title={
+                        selectedRoleAssignedUsers > 0
+                          ? `No se puede eliminar: tiene ${selectedRoleAssignedUsers} usuario(s) asignado(s)`
+                          : 'Eliminar este rol personalizado'
+                      }
+                      className="!rounded-xl"
+                    >
+                      Eliminar
+                    </Btn>
+                  )}
+                </div>
+              </div>
+
+              {/* Avisos de gobierno / bloqueo */}
+              {activeSavedRole.id === 'MASTER' && (
+                <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3.5 py-2.5 text-xs flex items-center gap-2 text-indigo-300">
+                  <FaLock className="shrink-0 text-indigo-400" size={12} />
+                  <span>
+                    <strong>Protección anti-bloqueo activa:</strong> El rol <strong>Master</strong> conserva de forma inmutable su alcance <strong>GLOBAL</strong> y sus permisos de gobierno empresarial, desbloqueo y auditoría.
+                  </span>
+                </div>
+              )}
+
+              {!activeSavedRole.es_sistema && selectedRoleAssignedUsers > 0 && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs flex items-center gap-2 text-amber-500">
+                  <FaExclamationTriangle className="shrink-0" size={12} />
+                  <span>
+                    Este rol personalizado está asignado actualmente a <strong>{selectedRoleAssignedUsers} usuario(s)</strong>. Para eliminarlo, primero reasigna esos usuarios a otro perfil en la pestaña Usuarios.
+                  </span>
+                </div>
+              )}
+
+              {isRoleReadOnly && (
+                <div className="rounded-xl border border-yellow-500/30 bg-yellow-500/10 px-3.5 py-2 text-xs flex items-center gap-2 text-yellow-500">
+                  <FaLock className="shrink-0" size={12} />
+                  <span>
+                    Vista en modo de solo lectura para tu nivel de autorización actual sobre este perfil.
+                  </span>
+                </div>
+              )}
+
+              {/* Barra de búsqueda y filtros de módulos */}
+              <div className={`pt-3 border-t ${ds.divider} flex flex-col gap-3`}>
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                  <div className="flex-1 max-w-md">
+                    <Input
+                      size="sm"
+                      leftIcon={<FaSearch size={13} />}
+                      placeholder="Buscar permiso por acción, descripción o código..."
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setOnlyCritical((v) => !v)}
+                      className={`px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                        onlyCritical
+                          ? 'bg-red-500/15 border-red-500/40 text-red-400'
+                          : `${ds.cardFlat} ${ds.muted}`
+                      }`}
+                    >
+                      <FaExclamationTriangle size={10} /> Solo Críticos
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setAllCollapsed(false)}
+                      className={`px-3 py-1.5 rounded-xl border text-xs font-semibold ${ds.cardFlat} ${ds.muted} hover:opacity-80`}
+                    >
+                      Expandir todo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAllCollapsed(true)}
+                      className={`px-3 py-1.5 rounded-xl border text-xs font-semibold ${ds.cardFlat} ${ds.muted} hover:opacity-80`}
+                    >
+                      Contraer todo
+                    </button>
                   </div>
                 </div>
-              ))}
-            </div>
+
+                {/* Chips / Pestañas rápidas de módulo */}
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                  <button
+                    type="button"
+                    onClick={() => setModuleFilter('TODOS')}
+                    className={`px-3 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap border transition-colors ${
+                      moduleFilter === 'TODOS'
+                        ? 'bg-yellow-500 border-yellow-500 text-black'
+                        : `${ds.cardFlat} ${ds.muted}`
+                    }`}
+                  >
+                    Todos (14)
+                  </button>
+                  {PERMISSION_MODULE_ORDER.map((modKey) => {
+                    const m = PERMISSION_CATALOG[modKey];
+                    const isSelectedMod = moduleFilter === modKey;
+                    return (
+                      <button
+                        key={modKey}
+                        type="button"
+                        onClick={() => setModuleFilter(modKey)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap border transition-colors ${
+                          isSelectedMod
+                            ? 'bg-yellow-500 border-yellow-500 text-black'
+                            : `${ds.cardFlat} ${ds.muted}`
+                        }`}
+                      >
+                        {String(m.orden).padStart(2, '0')}. {m.etiqueta.split(' ')[0]}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </Card>
+
+            {/* ═══ SECCIONES COLAPSABLES DE LOS 14 MÓDULOS DE DOMINIO ═══ */}
+            {visibleModules.length === 0 ? (
+              <Card>
+                <EmptyState
+                  icon={<FaSearch />}
+                  title="Sin permisos coincidentes"
+                  message="No hay acciones que coincidan con el filtro o término buscado."
+                  action={
+                    <Btn
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        setSearchQuery('');
+                        setModuleFilter('TODOS');
+                        setOnlyCritical(false);
+                      }}
+                    >
+                      Limpiar filtros
+                    </Btn>
+                  }
+                />
+              </Card>
+            ) : (
+              <div className="flex flex-col gap-3">
+                {visibleModules.map((mod) => {
+                  const isCollapsed = Boolean(collapsedModules[mod.codigo]) && !searchQuery.trim();
+                  const allActionsOfMod = Object.keys(mod.acciones);
+                  const activeInMod = allActionsOfMod.filter(
+                    (k) => Boolean(currentRoleView.permissions?.[mod.codigo]?.[k]),
+                  ).length;
+                  const maxInMod = mod.codigo === 'alcance' ? allActionsOfMod.length - 1 : allActionsOfMod.length;
+
+                  const bulkEditableKeys = mod.filteredActions
+                    .map((a) => a.codigo)
+                    .filter((actKey) => {
+                      if (mod.codigo === 'alcance' && (actKey === 'GLOBAL' || actKey === 'SUCURSAL')) return false;
+                      if (activeSavedRole.id === 'MASTER' && isMasterProtectedPermission(mod.codigo, actKey)) return false;
+                      return true;
+                    });
+                  const allBulkChecked = bulkEditableKeys.length > 0
+                    && bulkEditableKeys.every((k) => Boolean(currentRoleView.permissions?.[mod.codigo]?.[k]));
+
+                  return (
+                    <Card key={mod.codigo} padding="none" className="overflow-hidden">
+                      {/* Header del módulo */}
+                      <div
+                        className={`px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${ds.cardFlat} ${
+                          !isCollapsed ? `border-b ${ds.divider}` : ''
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => toggleCollapseModule(mod.codigo)}
+                          className="flex items-start sm:items-center gap-3 text-left flex-1 min-w-0"
+                        >
+                          <span className={`mt-0.5 sm:mt-0 ${ds.muted}`}>
+                            {isCollapsed ? <FaChevronRight size={12} /> : <FaChevronDown size={12} />}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-yellow-500/15 text-yellow-500 font-mono text-xs font-bold shrink-0">
+                            {String(mod.orden).padStart(2, '0')}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h4 className={`font-bold text-sm ${ds.text}`}>{mod.etiqueta}</h4>
+                              <span className={`text-[10px] font-mono ${ds.muted}`}>({mod.codigo})</span>
+                            </div>
+                            <p className={`text-xs line-clamp-1 ${ds.muted}`}>{mod.descripcion}</p>
+                          </div>
+                        </button>
+
+                        <div className="flex items-center gap-2.5 shrink-0 self-end sm:self-center">
+                          <Badge color={activeInMod > 0 ? 'green' : 'gray'}>
+                            {activeInMod}/{maxInMod} activos
+                          </Badge>
+
+                          {!isRoleReadOnly && bulkEditableKeys.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleWholeModule(
+                                mod.codigo,
+                                mod.filteredActions.map((a) => a.codigo),
+                              )}
+                              className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors ${ds.cardBg} hover:border-yellow-500 ${ds.text}`}
+                            >
+                              <FaCheckDouble size={10} className="text-yellow-500" />
+                              {allBulkChecked ? 'Desmarcar módulo' : 'Marcar todo el módulo'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Grilla de acciones del módulo */}
+                      {!isCollapsed && (
+                        <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-3">
+                          {mod.filteredActions.map((act) => {
+                            const isChecked = Boolean(currentRoleView.permissions?.[mod.codigo]?.[act.codigo]);
+                            const isProtectedMasterGov = activeSavedRole.id === 'MASTER'
+                              && (
+                                isMasterProtectedPermission(mod.codigo, act.codigo)
+                                || (mod.codigo === 'alcance' && act.codigo === 'SUCURSAL')
+                              );
+                            const isGlobalRestricted = mod.codigo === 'alcance'
+                              && act.codigo === 'GLOBAL'
+                              && !isMasterUser;
+                            const isDisabled = isRoleReadOnly || isProtectedMasterGov || isGlobalRestricted;
+                            const isExclusiveScopeOption = mod.codigo === 'alcance'
+                              && (act.codigo === 'GLOBAL' || act.codigo === 'SUCURSAL');
+
+                            return (
+                              <label
+                                key={act.codigo}
+                                className={`p-3 rounded-xl border flex items-start gap-3 transition-all select-none ${
+                                  isChecked
+                                    ? 'border-yellow-500/40 bg-yellow-500/5'
+                                    : `${ds.cardFlat}`
+                                } ${isDisabled ? 'opacity-65 cursor-not-allowed' : 'cursor-pointer hover:border-yellow-500/60'}`}
+                              >
+                                <input
+                                  type={isExclusiveScopeOption ? 'radio' : 'checkbox'}
+                                  name={isExclusiveScopeOption ? `scope_${activeSavedRole.id}` : undefined}
+                                  checked={isChecked}
+                                  disabled={isDisabled}
+                                  onChange={() => handleTogglePermission(mod.codigo, act.codigo)}
+                                  className="mt-0.5 w-4 h-4 rounded border-gray-400 text-yellow-500 focus:ring-yellow-400 shrink-0"
+                                />
+
+                                <div className="flex-1 min-w-0 space-y-1">
+                                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                    <span className={`text-xs font-bold ${ds.text}`}>
+                                      {act.etiqueta}
+                                    </span>
+                                    <div className="flex items-center gap-1.5">
+                                      {act.es_sensible && (
+                                        <Badge color="red">Crítico</Badge>
+                                      )}
+                                      {isProtectedMasterGov && (
+                                        <Badge color="indigo">
+                                          <FaLock size={8} /> Gobierno
+                                        </Badge>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <p className={`text-[11px] leading-relaxed ${ds.muted}`}>
+                                    {act.descripcion}
+                                  </p>
+
+                                  <span className={`block text-[10px] font-mono ${ds.subtle}`}>
+                                    {mod.codigo}.{act.codigo}
+                                  </span>
+                                </div>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       </div>
 
-      {showPassword && (
-        <PasswordModal
-          onConfirm={handlePasswordConfirmed}
-          onCancel={() => { setShowPassword(false); setPendingAction(null); }}
-          theme={theme}
+      {/* Modal Crear / Clonar / Editar Rol */}
+      {roleModal && (
+        <RoleFormModal
+          mode={roleModal.mode}
+          initialCloneId={roleModal.cloneFromId || 'none'}
+          targetRole={roleModal.mode === 'edit' ? activeSavedRole : null}
+          existingRoles={roles}
+          isMasterUser={isMasterUser}
+          onClose={() => setRoleModal(null)}
+          onSubmitRole={handleRoleModalSubmit}
           ds={ds}
         />
       )}
 
-      {showCreateModal && (
-        <CreateRoleModal
-          isOpen={showCreateModal}
-          onClose={() => setShowCreateModal(false)}
-          onCreate={handleCreateRole}
-          existingRoles={rolesPermisos}
-          theme={theme}
+      {/* Modal Confirmación Contraseña */}
+      {pendingSecurityAction && (
+        <PasswordModal
+          title="Confirmar Cambio de Seguridad"
+          subtitle="Autoriza con tu contraseña para persistir este cambio en la política RBAC."
+          onConfirm={executeConfirmedSecurityAction}
+          onCancel={() => setPendingSecurityAction(null)}
           ds={ds}
         />
       )}

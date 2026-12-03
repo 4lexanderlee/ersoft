@@ -19,6 +19,7 @@ import { useFinanzas } from '../context/FinanzasContext';
 import { usePermission } from '../hooks/usePermission';
 import { useDS } from '../hooks/useDS';
 import { todayLima, getBranches } from '../utils/businessData';
+import { resolveAccountForPaymentMethod } from '../utils/treasuryLedger';
 import {
   validateSale,
   validateQuoteForCRM,
@@ -2553,36 +2554,39 @@ const buildProformaHTML = (empresa, cart, saleData, vendedor) => {
 </html>`;
 };
 
-const PAYMENT_METHODS = [
-  { key: 'digital', label: 'Billetera electrónica', sub: 'Yape · Plin · izipay' },
-  { key: 'bank',    label: 'Transferencia Bancaria o CCI', sub: '' },
-  { key: 'cash',    label: 'En efectivo', sub: '' },
-  { key: 'pos',     label: 'POS', sub: 'Tarjeta de crédito / débito' },
-];
-
 const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
   const ds = useDS();
   const { can } = usePermission();
-  const { registrarVenta, refreshFinanzas, assertCanOperatePOS } = useFinanzas();
+  const {
+    registrarVenta,
+    registrarCobroVentaPOS,
+    cuentasFinancieras,
+    refreshFinanzas,
+    assertCanOperatePOS,
+  } = useFinanzas();
   const { addOportunidad, addSeguimiento } = useCRM();
   const [saleError, setSaleError] = useState('');
   const [crmQuoteFeedback, setCrmQuoteFeedback] = useState(null);
   const savedRef = useRef(false);
   const navigate = useNavigate();
   const { productos, servicios, lotes, almacenes, bulkUpdateStock, addKardexMovimiento, refreshData } = useInventario();
-  const { empresa } = useEmpresa();
+  const { empresa, metodosPago } = useEmpresa();
   const { user } = useAuth();
 
   const [selectedMethod, setSelectedMethod] = useState(null);
-  const [metodosPago] = useState(() => {
-    const saved = localStorage.getItem('ersoft_metodos_pago');
-    return saved ? JSON.parse(saved) : [
-      { id: 'cash', activo: true },
-      { id: 'digital', activo: true },
-      { id: 'bank', activo: true },
-      { id: 'pos', activo: true }
-    ];
-  });
+  const [referenciaPago, setReferenciaPago] = useState('');
+  const posMetodos = metodosPago.filter((m) => m.disponible_en_pos !== false);
+  const selectedMetodoObj = posMetodos.find((m) => String(m.id) === String(selectedMethod)) || null;
+
+  const findMetodoByAdelantoLabel = (label) => {
+    const key = ADELANTO_METHOD_TO_KEY[label] || String(label || '').trim().toLowerCase();
+    return (
+      metodosPago.find((m) => String(m.id) === String(key)) ||
+      metodosPago.find((m) => m.tipo === key) ||
+      metodosPago.find((m) => m.nombre.toLowerCase() === String(label || '').trim().toLowerCase()) ||
+      null
+    );
+  };
   const [showQrModal, setShowQrModal]   = useState(false);
   const [ticketGenerated, setTicketGenerated] = useState(false);
   const [showPhoneModal, setShowPhoneModal]   = useState(false);
@@ -2674,7 +2678,10 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
   const handleDupPantalla = () => {
     const popup = window.open('', '_blank', 'width=600,height=700');
     if (popup) {
-      const qrSrc = metodosPago.find(m => m.id === 'digital')?.qrPath || '';
+      const qrSrc =
+        selectedMetodoObj?.qrPath ||
+        metodosPago.find(m => m.tipo === 'digital' && m.qrPath)?.qrPath ||
+        '';
       const totalVal = (saleData?.total || 0).toFixed(2);
       const razonSocial = empresa?.razonSocial || 'ERSOFT';
 
@@ -2892,9 +2899,30 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
 
           return nextSession;
         });
-        localStorage.setItem('ersoft_caja_sesiones', JSON.stringify(updatedSesiones));
+          localStorage.setItem('ersoft_caja_sesiones', JSON.stringify(updatedSesiones));
       } catch (e) {
         console.error('Error sumando adelanto a sesión de Caja:', e);
+      }
+
+      // 3. Si el adelanto usa un método no-efectivo vinculado a cuenta financiera, registra INGRESO en Tesorería
+      const metodoAdelantoCfg = findMetodoByAdelantoLabel(metodoAdelanto);
+      const cuentaAdelanto = resolveAccountForPaymentMethod(
+        metodoAdelantoCfg,
+        saleData.sucursalId,
+        cuentasFinancieras,
+      );
+      if (cuentaAdelanto) {
+        try {
+          registrarCobroVentaPOS({
+            cuenta_id: cuentaAdelanto.id,
+            monto: adelantoPagadoHoy,
+            referencia_documento: saleId,
+            sucursal_id: saleData.sucursalId,
+            concepto: `Adelanto de venta a crédito ${saleId} (${metodoAdelantoCfg?.nombre || metodoAdelanto})`,
+          });
+        } catch (e) {
+          console.error('Error enrutando adelanto a cuenta financiera:', e);
+        }
       }
     }
 
@@ -2941,8 +2969,16 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
       }
     }
     if (!cart.length) { setSaleError('El carrito está vacío.'); return false; }
-    if (saleData.condicion_pago !== 'CREDITO' && (!selectedMethod || (selectedMethod === 'cash' && Number(montoRecibido) < saleData.total))) {
-      setSaleError('Selecciona el medio de pago y completa el efectivo recibido.'); return false;
+    if (saleData.condicion_pago !== 'CREDITO') {
+      if (!selectedMetodoObj || selectedMetodoObj.activo === false) {
+        setSaleError('Selecciona un medio de pago habilitado.'); return false;
+      }
+      if (selectedMetodoObj.es_efectivo && Number(montoRecibido) < saleData.total) {
+        setSaleError('Completa el monto en efectivo recibido.'); return false;
+      }
+      if (!selectedMetodoObj.es_efectivo && selectedMetodoObj.requiere_referencia && !referenciaPago.trim()) {
+        setSaleError(`Ingresa el N° de operación requerido para ${selectedMetodoObj.nombre}.`); return false;
+      }
     }
     const saleId = getSaleId();
     const [serieStr, numStr] = String(saleId).split('-');
@@ -3014,7 +3050,9 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
       opGravada: opGravadaVal,
       igvMonto: igvMontoVal,
       igvRate: igvPct,
-      metodoPago: saleData.condicion_pago === 'CREDITO' ? 'credit' : selectedMethod,
+      metodoPago: saleData.condicion_pago === 'CREDITO' ? 'credit' : (selectedMetodoObj?.tipo || selectedMethod),
+      metodo_pago_id: saleData.condicion_pago === 'CREDITO' ? 'credit' : selectedMethod,
+      referencia_pago: saleData.condicion_pago === 'CREDITO' ? null : (referenciaPago.trim() || null),
       empresa: empresa ? {
         razonSocial: empresa.razonSocial,
         tipoDocumento: empresa.tipoDocumento,
@@ -3032,20 +3070,21 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
         if (saleData.condicion_pago === 'CREDITO') {
           applyCreditAdvanceAndCxC(saleId, totalVal);
         } else if (typeof refreshFinanzas === 'function') {
-          // Sync cash sale to active Caja session as well
+          const metodoTipo = selectedMetodoObj?.tipo || selectedMethod;
+          // Sync sale to active Caja session summary
           try {
             const rawSesiones = JSON.parse(localStorage.getItem('ersoft_caja_sesiones') || '[]');
             const updatedSesiones = rawSesiones.map(s => {
               const isOpen = ['ABIERTA', 'Abierto'].includes(String(s.estado || ''));
               if (!isOpen || String(s.sucursalId || '1') !== String(saleData.sucursalId || '1')) return s;
               const nextSession = { ...s };
-              if (selectedMethod === 'cash') {
+              if (metodoTipo === 'cash') {
                 nextSession.efectivoVentas = Number(((Number(s.efectivoVentas) || 0) + totalVal).toFixed(2));
-              } else if (selectedMethod === 'digital') {
+              } else if (metodoTipo === 'digital') {
                 nextSession.yapePlinVentas = Number(((Number(s.yapePlinVentas) || 0) + totalVal).toFixed(2));
-              } else if (selectedMethod === 'pos') {
+              } else if (metodoTipo === 'pos') {
                 nextSession.tarjetaVentas = Number(((Number(s.tarjetaVentas) || 0) + totalVal).toFixed(2));
-              } else if (selectedMethod === 'bank') {
+              } else if (metodoTipo === 'bank') {
                 nextSession.transferenciaVentas = Number(((Number(s.transferenciaVentas) || 0) + totalVal).toFixed(2));
               }
               return nextSession;
@@ -3054,6 +3093,24 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
           } catch {
             // ignore storage errors
           }
+
+          // Enrutamiento automático a cuenta financiera (solo métodos no-efectivo; EFECTIVO entra a Caja y se consolida al cierre)
+          const cuentaDestino = resolveAccountForPaymentMethod(
+            selectedMetodoObj,
+            saleData.sucursalId,
+            cuentasFinancieras,
+          );
+          if (cuentaDestino) {
+            const refClean = referenciaPago.trim();
+            registrarCobroVentaPOS({
+              cuenta_id: cuentaDestino.id,
+              monto: totalVal,
+              referencia_documento: saleId,
+              sucursal_id: saleData.sucursalId,
+              concepto: `Venta POS ${saleId} (${selectedMetodoObj?.nombre || selectedMethod})${refClean ? ` · Op. ${refClean}` : ''}`,
+            });
+          }
+
           refreshFinanzas();
         }
         deductStock(saleId);
@@ -3216,7 +3273,7 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
       </div>
     );
 
-    const isSelectedMethodActive = metodosPago.find(m => m.id === selectedMethod)?.activo !== false;
+    const isSelectedMethodActive = selectedMetodoObj && selectedMetodoObj.activo !== false;
     if (!isSelectedMethodActive) {
       return (
         <div className="text-center px-8 space-y-6 w-full max-w-xs">
@@ -3230,27 +3287,45 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
       );
     }
 
-    const isCashInsufficient = selectedMethod === 'cash' && (!Number.isFinite(Number(montoRecibido)) || Number(montoRecibido) < saleData.total);
+    const isCashInsufficient =
+      selectedMetodoObj.es_efectivo &&
+      (!Number.isFinite(Number(montoRecibido)) || Number(montoRecibido) < saleData.total);
+    const isReferenceMissing =
+      !selectedMetodoObj.es_efectivo &&
+      Boolean(selectedMetodoObj.requiere_referencia) &&
+      !referenciaPago.trim();
+    const isEmitDisabled = isCashInsufficient || isReferenceMissing;
+    const isDigitalQrMethod = ['YAPE', 'PLIN'].includes(selectedMetodoObj.codigo) || selectedMetodoObj.tipo === 'digital';
 
     return (
       <div className="text-center px-8 space-y-4 w-full max-w-sm">
         <p className={`text-sm italic text-center ${subTx}`}>
-          Verifica que el pago se haya completado y se haya generado el comprobante o ticket
+          {isReferenceMissing
+            ? `Ingresa el N° de operación para confirmar el cobro con ${selectedMetodoObj.nombre}`
+            : 'Verifica que el pago se haya completado y se haya generado el comprobante o ticket'}
         </p>
         <div className="text-3xl">👀</div>
         <div className="space-y-2.5">
-          {selectedMethod === 'digital' ? (
-            <button type="button" onClick={() => setShowQrModal(true)}
-              className="w-full py-3 bg-[#1a1a1a] hover:bg-gray-800 text-white font-bold rounded-full tracking-widest text-sm">
+          {isDigitalQrMethod ? (
+            <button
+              type="button"
+              disabled={isEmitDisabled}
+              onClick={() => setShowQrModal(true)}
+              className={`w-full py-3 font-bold rounded-full tracking-widest text-sm transition-colors ${
+                isEmitDisabled
+                  ? 'bg-gray-400 text-gray-200 cursor-not-allowed'
+                  : 'bg-[#1a1a1a] hover:bg-gray-800 text-white'
+              }`}
+            >
               GENERAR CODIGO QR
             </button>
           ) : (
             <button
               type="button"
               onClick={openTicket}
-              disabled={isCashInsufficient}
+              disabled={isEmitDisabled}
               className={`w-full py-3 font-bold rounded-full tracking-widest text-sm transition-colors ${
-                isCashInsufficient
+                isEmitDisabled
                   ? 'bg-gray-400 text-gray-200 cursor-not-allowed'
                   : 'bg-[#1a1a1a] hover:bg-gray-800 text-white'
               }`}
@@ -3368,43 +3443,63 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
       {/* Body */}
       <div className={saleData.condicion_pago === 'CREDITO' ? 'hidden' : 'flex flex-1 overflow-hidden'}>
         {/* Left: Payment method cards */}
-        <div className="flex-1 flex flex-col gap-3 px-8 py-6 max-w-lg">
-          {PAYMENT_METHODS.map(pm => {
-            const isActive = metodosPago.find(m => m.id === pm.key)?.activo !== false;
+        <div className="flex-1 flex flex-col gap-3 px-8 py-6 max-w-lg overflow-y-auto">
+          {posMetodos.map((pm) => {
+            const isActive = pm.activo !== false;
+            const isSelected = String(selectedMethod) === String(pm.id);
+            const cuentaResuelta = resolveAccountForPaymentMethod(
+              pm,
+              saleData.sucursalId,
+              cuentasFinancieras,
+            );
+            const isDigitalCard = ['YAPE', 'PLIN'].includes(pm.codigo) || pm.tipo === 'digital';
             return (
-              <div key={pm.key} className="w-full">
+              <div key={pm.id} className="w-full">
                 <button
                   type="button"
                   disabled={ticketGenerated}
-                  onClick={() => { setSelectedMethod(pm.key); setWarnNoTicket(false); }}
-                  className={`w-full flex flex-col px-6 py-5 border-2 rounded-xl transition-all text-left relative
-                    ${selectedMethod === pm.key
+                  onClick={() => {
+                    setSelectedMethod(pm.id);
+                    setReferenciaPago('');
+                    setSaleError('');
+                    setWarnNoTicket(false);
+                  }}
+                  className={`w-full flex flex-col px-6 py-4 border-2 rounded-xl transition-all text-left relative
+                    ${isSelected
                       ? (isActive ? 'border-yellow-500 bg-yellow-500/5' : 'border-red-500 bg-red-500/5')
                       : (isActive ? cardIdle : 'border-gray-300 dark:border-gray-700 bg-gray-100 dark:bg-gray-850/40 opacity-60')}
                   `}
                 >
-                  <div className="flex justify-between items-center w-full">
-                    <p className={`font-bold italic text-base ${text}`}>{pm.label}</p>
-                    {!isActive && (
+                  <div className="flex justify-between items-center w-full gap-2">
+                    <p className={`font-bold italic text-base ${text}`}>{pm.nombre}</p>
+                    {!isActive ? (
                       <span className="text-[10px] bg-red-500/10 text-red-500 border border-red-500/30 px-2.5 py-0.5 rounded-full font-bold uppercase tracking-wider">
                         Inhabilitado
                       </span>
+                    ) : (
+                      <Badge color={pm.es_efectivo ? 'green' : cuentaResuelta ? 'teal' : 'amber'} size="sm">
+                        {pm.es_efectivo
+                          ? 'Caja activa'
+                          : cuentaResuelta
+                            ? cuentaResuelta.nombre
+                            : 'Sin cuenta'}
+                      </Badge>
                     )}
                   </div>
-                  {pm.key === 'digital' && (
-                    <div className="flex items-center flex-wrap gap-3 mt-3">
+                  {isDigitalCard && (
+                    <div className="flex items-center flex-wrap gap-3 mt-2.5">
                       <span className="px-2 py-1 rounded-lg font-black text-sm" style={{background:'#7022f3',color:'#fff'}}>S/ yape</span>
                       <span className="px-2 py-1 rounded-full font-black text-sm" style={{background:'#00c896',color:'#fff'}}>plin</span>
                       <span className="px-2 py-1 rounded-sm font-black text-sm" style={{background:'#f04e37',color:'#fff'}}>izipay</span>
                     </div>
                   )}
-                  {pm.key === 'bank'  && <span className="text-2xl mt-3">📱</span>}
-                  {pm.key === 'cash'  && <span className="text-2xl mt-3">💰</span>}
-                  {pm.key === 'pos'   && <span className="text-2xl mt-3">💳</span>}
-                  {pm.sub && <p className={`text-xs mt-1 ${subTx}`}>{pm.sub}</p>}
+                  {!isDigitalCard && pm.tipo === 'bank' && <span className="text-2xl mt-2">📱</span>}
+                  {pm.es_efectivo && <span className="text-2xl mt-2">💰</span>}
+                  {!isDigitalCard && pm.tipo === 'pos' && <span className="text-2xl mt-2">💳</span>}
+                  {pm.descripcion && <p className={`text-xs mt-1 ${subTx}`}>{pm.descripcion}</p>}
                 </button>
 
-                {pm.key === 'cash' && selectedMethod === 'cash' && (
+                {pm.es_efectivo && isSelected && (
                   <div className={`mt-3 w-full p-4 rounded-xl border ${theme === 'dark' ? 'bg-gray-800/40 border-gray-700' : 'bg-gray-50 border-gray-200'} space-y-3`}>
                     <label className={`block text-xs font-bold uppercase tracking-wider ${text}`}>Monto Recibido</label>
                     <input
@@ -3426,6 +3521,35 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
                           <span className="text-green-600">S/. {(parseFloat(montoRecibido) - saleData.total).toFixed(2)}</span>
                         )}
                       </div>
+                    )}
+                  </div>
+                )}
+
+                {!pm.es_efectivo && isSelected && isActive && (
+                  <div className={`mt-3 w-full p-4 rounded-xl border ${theme === 'dark' ? 'bg-gray-800/40 border-gray-700' : 'bg-gray-50 border-gray-200'} space-y-2`}>
+                    <label className={`block text-xs font-bold uppercase tracking-wider ${text}`}>
+                      N° de Operación / Referencia {pm.requiere_referencia ? '*' : '(opcional)'}
+                    </label>
+                    <input
+                      type="text"
+                      value={referenciaPago}
+                      onChange={(e) => {
+                        setReferenciaPago(e.target.value);
+                        setSaleError('');
+                      }}
+                      placeholder={
+                        pm.requiere_referencia
+                          ? 'Obligatorio: ingrese código de operación'
+                          : 'Opcional: N° de voucher / operación'
+                      }
+                      className={`w-full px-3 py-2 border rounded-lg text-sm outline-none focus:ring-2 focus:ring-yellow-500 ${
+                        theme === 'dark' ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-gray-300'
+                      }`}
+                    />
+                    {cuentaResuelta && (
+                      <p className={`text-[11px] ${subTx}`}>
+                        Se abonará automáticamente en <strong>{cuentaResuelta.nombre}</strong> (estado: Por conciliar).
+                      </p>
                     )}
                   </div>
                 )}
@@ -3457,8 +3581,8 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
             </button>
 
             <div className="w-64 h-64 rounded-2xl border-4 border-gray-300 flex items-center justify-center overflow-hidden bg-white">
-              {metodosPago.find(m => m.id === 'digital')?.qrPath
-                ? <img src={metodosPago.find(m => m.id === 'digital').qrPath} alt="QR pago" className="w-full h-full object-contain" />
+              {(selectedMetodoObj?.qrPath || metodosPago.find(m => m.tipo === 'digital' && m.qrPath)?.qrPath)
+                ? <img src={selectedMetodoObj?.qrPath || metodosPago.find(m => m.tipo === 'digital' && m.qrPath)?.qrPath} alt="QR pago" className="w-full h-full object-contain" />
                 : <div className="flex flex-col items-center gap-2 text-gray-400">
                     <span className="text-5xl">📷</span>
                     <p className="text-xs text-center px-4">Sin QR — adjunta uno desde Métodos de Pago</p>

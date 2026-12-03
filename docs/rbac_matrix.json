@@ -1,97 +1,1255 @@
 {
-  "version": "1.1",
-  "actions": ["VER", "CREAR", "EDITAR", "ELIMINAR", "TRANSPASAR", "ANULAR", "APROBAR_RENDICION", "TRANSFERIR", "CONCILIAR"],
+  "version": "1.1.0",
+  "storage_key": "ersoft_roles_v1",
+  "module_order": [
+    "alcance",
+    "perfil",
+    "ventas_pos",
+    "caja",
+    "tbf",
+    "inventario_catalogo",
+    "logistica",
+    "promociones",
+    "tesoreria",
+    "graficos",
+    "crm_clientes",
+    "calendario",
+    "empresa",
+    "auditoria"
+  ],
+  "master_governance_permissions": [
+    [
+      "alcance",
+      "GLOBAL"
+    ],
+    [
+      "perfil",
+      "VER"
+    ],
+    [
+      "perfil",
+      "EDITAR_DATOS"
+    ],
+    [
+      "perfil",
+      "EDITAR_ACCESO"
+    ],
+    [
+      "caja",
+      "DESBLOQUEAR_TERMINAL"
+    ],
+    [
+      "tesoreria",
+      "EDITAR_BALANCE_INICIAL"
+    ],
+    [
+      "tesoreria",
+      "GESTIONAR_CUENTAS_CORPORATIVAS"
+    ],
+    [
+      "empresa",
+      "ACCESO"
+    ],
+    [
+      "empresa",
+      "EDITAR_DATOS_UBI"
+    ],
+    [
+      "empresa",
+      "CONFIGURAR_NUBEFACT"
+    ],
+    [
+      "empresa",
+      "GESTIONAR_SUCURSALES"
+    ],
+    [
+      "empresa",
+      "GESTIONAR_SERIES"
+    ],
+    [
+      "empresa",
+      "GESTIONAR_METODOS_PAGO"
+    ],
+    [
+      "empresa",
+      "GESTIONAR_ROLES"
+    ],
+    [
+      "empresa",
+      "GESTIONAR_USUARIOS"
+    ],
+    [
+      "auditoria",
+      "VER_SUCURSAL"
+    ],
+    [
+      "auditoria",
+      "VER_GLOBAL"
+    ],
+    [
+      "auditoria",
+      "INSPECCIONAR_JSON"
+    ],
+    [
+      "auditoria",
+      "EXPORTAR_BITACORA"
+    ]
+  ],
+  "catalog": {
+    "alcance": {
+      "codigo": "alcance",
+      "orden": 1,
+      "etiqueta": "Alcance Operativo y Sedes",
+      "descripcion": "Define si el rol opera de forma multisede (Global) o restringida a su sucursal asignada y almacenes.",
+      "es_sensible": true,
+      "acciones": {
+        "GLOBAL": {
+          "codigo": "GLOBAL",
+          "etiqueta": "Alcance Global (Todas las sedes)",
+          "descripcion": "Permite consultar y operar registros consolidados de todas las sucursales de la empresa.",
+          "es_sensible": true
+        },
+        "SUCURSAL": {
+          "codigo": "SUCURSAL",
+          "etiqueta": "Alcance por Sucursal Asignada",
+          "descripcion": "Restringe consultas y operaciones únicamente a la sede vinculada al usuario.",
+          "es_sensible": false
+        },
+        "almacenes_sucursal": {
+          "codigo": "almacenes_sucursal",
+          "etiqueta": "Almacenes de Sucursal",
+          "descripcion": "Habilita operar sobre los almacenes físicos vinculados a la sede asignada.",
+          "es_sensible": false
+        }
+      }
+    },
+    "perfil": {
+      "codigo": "perfil",
+      "orden": 2,
+      "etiqueta": "Perfil de Usuario",
+      "descripcion": "Consulta de ficha personal, actualización de datos de contacto y credenciales de acceso.",
+      "es_sensible": true,
+      "acciones": {
+        "VER": {
+          "codigo": "VER",
+          "etiqueta": "Ver perfil",
+          "descripcion": "Acceder a la vista de información personal y resumen de permisos.",
+          "es_sensible": false
+        },
+        "EDITAR_DATOS": {
+          "codigo": "EDITAR_DATOS",
+          "etiqueta": "Editar datos personales",
+          "descripcion": "Actualizar nombre, teléfono y datos de perfil.",
+          "es_sensible": false
+        },
+        "EDITAR_ACCESO": {
+          "codigo": "EDITAR_ACCESO",
+          "etiqueta": "Editar credenciales de acceso",
+          "descripcion": "Cambiar correo de inicio de sesión o contraseña propia.",
+          "es_sensible": true
+        }
+      }
+    },
+    "ventas_pos": {
+      "codigo": "ventas_pos",
+      "orden": 3,
+      "etiqueta": "POS y Ventas Comerciales",
+      "descripcion": "Terminal punto de venta, emisión al contado/crédito, descuentos comerciales y pase de cotización a CRM.",
+      "es_sensible": true,
+      "acciones": {
+        "ACCESO": {
+          "codigo": "ACCESO",
+          "etiqueta": "Acceso al módulo POS",
+          "descripcion": "Ingresar a la terminal de punto de venta y catálogo comercial.",
+          "es_sensible": false
+        },
+        "VENDER_CONTADO": {
+          "codigo": "VENDER_CONTADO",
+          "etiqueta": "Emitir ventas al contado",
+          "descripcion": "Registrar tickets, boletas y facturas con cobro inmediato.",
+          "es_sensible": false
+        },
+        "VENDER_CREDITO": {
+          "codigo": "VENDER_CREDITO",
+          "etiqueta": "Emitir ventas al crédito",
+          "descripcion": "Generar ventas con cronograma de cuotas hacia Cuentas por Cobrar.",
+          "es_sensible": true
+        },
+        "APLICAR_DESCUENTO": {
+          "codigo": "APLICAR_DESCUENTO",
+          "etiqueta": "Aplicar descuentos manuales",
+          "descripcion": "Autorizar rebajas o descuentos directos sobre líneas del carrito.",
+          "es_sensible": true
+        },
+        "COTIZAR_A_CRM": {
+          "codigo": "COTIZAR_A_CRM",
+          "etiqueta": "Enviar cotización a CRM",
+          "descripcion": "Convertir carritos del POS en oportunidades de seguimiento comercial.",
+          "es_sensible": false
+        }
+      }
+    },
+    "caja": {
+      "codigo": "caja",
+      "orden": 4,
+      "etiqueta": "Control de Caja y Turnos",
+      "descripcion": "Apertura/cierre de turnos, ingresos/egresos de caja chica, consolidación a tesorería y desbloqueo de terminales.",
+      "es_sensible": true,
+      "acciones": {
+        "VER": {
+          "codigo": "VER",
+          "etiqueta": "Ver módulo de caja",
+          "descripcion": "Visualizar el estado del turno actual y resumen de arqueo.",
+          "es_sensible": false
+        },
+        "ABRIR_CERRAR_CAJA": {
+          "codigo": "ABRIR_CERRAR_CAJA",
+          "etiqueta": "Abrir y cerrar turnos de caja",
+          "descripcion": "Iniciar sesión de caja con fondo fijo y ejecutar arqueo de cierre.",
+          "es_sensible": false
+        },
+        "REGISTRAR_MOVIMIENTO_CAJA": {
+          "codigo": "REGISTRAR_MOVIMIENTO_CAJA",
+          "etiqueta": "Registrar ingresos/egresos de caja",
+          "descripcion": "Anotar movimientos operativos manuales dentro del turno activo.",
+          "es_sensible": false
+        },
+        "FILTROS_CAJA_ADMIN": {
+          "codigo": "FILTROS_CAJA_ADMIN",
+          "etiqueta": "Filtros administrativos de caja",
+          "descripcion": "Auditar historiales de turnos de otros cajeros o fechas anteriores.",
+          "es_sensible": false
+        },
+        "CONSOLIDAR_CIERRE_A_CUENTA": {
+          "codigo": "CONSOLIDAR_CIERRE_A_CUENTA",
+          "etiqueta": "Consolidar cierre a cuenta financiera",
+          "descripcion": "Depositar o transferir el efectivo recaudado del cierre hacia Tesorería.",
+          "es_sensible": true
+        },
+        "DESBLOQUEAR_TERMINAL": {
+          "codigo": "DESBLOQUEAR_TERMINAL",
+          "etiqueta": "Desbloquear terminal de caja",
+          "descripcion": "Liberar forzosamente sesiones o bloqueos de terminal POS trabados.",
+          "es_sensible": true
+        }
+      }
+    },
+    "tbf": {
+      "codigo": "tbf",
+      "orden": 5,
+      "etiqueta": "TBF y Comprobantes Electrónicos",
+      "descripcion": "Historial de Tickets, Boletas y Facturas, descarga de PDF/XML/CDR, consulta SUNAT y comunicación de baja.",
+      "es_sensible": true,
+      "acciones": {
+        "VER": {
+          "codigo": "VER",
+          "etiqueta": "Ver listado de comprobantes",
+          "descripcion": "Consultar el registro histórico de tickets, boletas y facturas emitidas.",
+          "es_sensible": false
+        },
+        "DESCARGAR_CPE": {
+          "codigo": "DESCARGAR_CPE",
+          "etiqueta": "Descargar PDF / XML / CDR",
+          "descripcion": "Imprimir o exportar representaciones impresas y archivos tributarios.",
+          "es_sensible": false
+        },
+        "CONSULTAR_SUNAT": {
+          "codigo": "CONSULTAR_SUNAT",
+          "etiqueta": "Consultar estado en SUNAT / PSE",
+          "descripcion": "Sincronizar y verificar validez tributaria del comprobante electrónico.",
+          "es_sensible": false
+        },
+        "ANULAR_COMPROBANTE": {
+          "codigo": "ANULAR_COMPROBANTE",
+          "etiqueta": "Anular comprobante electrónico",
+          "descripcion": "Ejecutar anulación o comunicación de baja con reversión de stock/caja.",
+          "es_sensible": true
+        }
+      }
+    },
+    "inventario_catalogo": {
+      "codigo": "inventario_catalogo",
+      "orden": 6,
+      "etiqueta": "Catálogo de Productos y Servicios",
+      "descripcion": "Maestro de artículos, variantes, precios/costos, servicios intangibles, familias e importación masiva.",
+      "es_sensible": true,
+      "acciones": {
+        "VER_PRODUCTOS": {
+          "codigo": "VER_PRODUCTOS",
+          "etiqueta": "Ver catálogo de productos",
+          "descripcion": "Consultar listado de productos, variantes, precios de venta y stock.",
+          "es_sensible": false
+        },
+        "CREAR_PRODUCTO": {
+          "codigo": "CREAR_PRODUCTO",
+          "etiqueta": "Crear nuevos productos",
+          "descripcion": "Registrar artículos físicos y sus variantes en el catálogo.",
+          "es_sensible": false
+        },
+        "EDITAR_PRODUCTO": {
+          "codigo": "EDITAR_PRODUCTO",
+          "etiqueta": "Editar productos existentes",
+          "descripcion": "Modificar precios, atributos, códigos SKU/barras y estado de productos.",
+          "es_sensible": false
+        },
+        "ELIMINAR_PRODUCTO": {
+          "codigo": "ELIMINAR_PRODUCTO",
+          "etiqueta": "Eliminar o dar de baja productos",
+          "descripcion": "Retirar registros del catálogo cuando no poseen bloqueos contables.",
+          "es_sensible": true
+        },
+        "VER_COSTOS_COMPRA": {
+          "codigo": "VER_COSTOS_COMPRA",
+          "etiqueta": "Visualizar costos de compra y márgenes",
+          "descripcion": "Inspeccionar costo unitario, costo promedio ponderado y utilidad bruta.",
+          "es_sensible": true
+        },
+        "GESTIONAR_SERVICIOS": {
+          "codigo": "GESTIONAR_SERVICIOS",
+          "etiqueta": "Gestionar catálogo de servicios",
+          "descripcion": "Crear y editar servicios intangibles sin control de lote físico.",
+          "es_sensible": false
+        },
+        "GESTIONAR_FAMILIAS_CATEGORIAS": {
+          "codigo": "GESTIONAR_FAMILIAS_CATEGORIAS",
+          "etiqueta": "Gestionar familias y categorías",
+          "descripcion": "Administrar la taxonomía comercial de familias, líneas y categorías.",
+          "es_sensible": false
+        },
+        "IMPORTAR_DATASET": {
+          "codigo": "IMPORTAR_DATASET",
+          "etiqueta": "Importar dataset masivo (Excel/CSV)",
+          "descripcion": "Ejecutar cargas masivas de catálogo e inventario inicial validado.",
+          "es_sensible": true
+        }
+      }
+    },
+    "logistica": {
+      "codigo": "logistica",
+      "orden": 7,
+      "etiqueta": "Logística, Almacenes y Kardex",
+      "descripcion": "Administración de almacenes, lotes de mercadería, Kardex valorizado y traspasos entre ubicaciones.",
+      "es_sensible": true,
+      "acciones": {
+        "GESTIONAR_ALMACENES": {
+          "codigo": "GESTIONAR_ALMACENES",
+          "etiqueta": "Gestionar almacenes",
+          "descripcion": "Crear y editar almacenes físicos asignados a las sucursales.",
+          "es_sensible": true
+        },
+        "GESTIONAR_LOTES": {
+          "codigo": "GESTIONAR_LOTES",
+          "etiqueta": "Gestionar lotes de mercadería",
+          "descripcion": "Aperturar, editar y cerrar lotes de ingreso en almacén.",
+          "es_sensible": false
+        },
+        "VER_KARDEX": {
+          "codigo": "VER_KARDEX",
+          "etiqueta": "Ver Kardex físico y valorizado",
+          "descripcion": "Consultar movimientos históricos de entradas, salidas y saldos.",
+          "es_sensible": false
+        },
+        "AJUSTE_MANUAL_KARDEX": {
+          "codigo": "AJUSTE_MANUAL_KARDEX",
+          "etiqueta": "Registrar ajuste manual en Kardex",
+          "descripcion": "Ingresar ajustes por merma, sobrante o regularización de inventario.",
+          "es_sensible": true
+        },
+        "VER_TRASPASOS": {
+          "codigo": "VER_TRASPASOS",
+          "etiqueta": "Ver guías de traspaso",
+          "descripcion": "Consultar envíos y recepciones de mercadería entre almacenes/sedes.",
+          "es_sensible": false
+        },
+        "CREAR_TRASPASO": {
+          "codigo": "CREAR_TRASPASO",
+          "etiqueta": "Enviar traspaso de mercadería",
+          "descripcion": "Despachar stock desde el almacén de origen hacia otra ubicación.",
+          "es_sensible": false
+        },
+        "APROBAR_TRASPASO": {
+          "codigo": "APROBAR_TRASPASO",
+          "etiqueta": "Aceptar o rechazar traspasos",
+          "descripcion": "Confirmar recepción en destino o devolver mercadería con sustento.",
+          "es_sensible": true
+        }
+      }
+    },
+    "promociones": {
+      "codigo": "promociones",
+      "orden": 8,
+      "etiqueta": "Promociones y Campañas",
+      "descripcion": "Reglas promocionales, descuentos por temporada, combos y vigencia comercial.",
+      "es_sensible": true,
+      "acciones": {
+        "VER": {
+          "codigo": "VER",
+          "etiqueta": "Ver promociones vigentes",
+          "descripcion": "Consultar campañas activas y condiciones aplicables en ventas.",
+          "es_sensible": false
+        },
+        "CREAR": {
+          "codigo": "CREAR",
+          "etiqueta": "Crear promociones",
+          "descripcion": "Configurar nuevas campañas o descuentos automáticos.",
+          "es_sensible": false
+        },
+        "EDITAR": {
+          "codigo": "EDITAR",
+          "etiqueta": "Editar promociones",
+          "descripcion": "Modificar porcentajes, vigencias o estado de campañas.",
+          "es_sensible": false
+        },
+        "ELIMINAR": {
+          "codigo": "ELIMINAR",
+          "etiqueta": "Eliminar promociones",
+          "descripcion": "Suprimir campañas promocionales registradas.",
+          "es_sensible": true
+        }
+      }
+    },
+    "tesoreria": {
+      "codigo": "tesoreria",
+      "orden": 9,
+      "etiqueta": "Tesorería, Bancos y Estado de Resultados",
+      "descripcion": "Gestión integral de CxC, CxP, rendiciones, patrimonio inicial, cuentas financieras, conciliación y P&L.",
+      "es_sensible": true,
+      "acciones": {
+        "VER_CXC": {
+          "codigo": "VER_CXC",
+          "etiqueta": "Ver Cuentas por Cobrar (CxC)",
+          "descripcion": "Consultar cartera de créditos de clientes y cuotas pendientes.",
+          "es_sensible": false
+        },
+        "COBRAR_CXC": {
+          "codigo": "COBRAR_CXC",
+          "etiqueta": "Registrar cobros / abonos CxC",
+          "descripcion": "Aplicar amortizaciones o cancelaciones de cuotas de clientes.",
+          "es_sensible": false
+        },
+        "VER_CXP": {
+          "codigo": "VER_CXP",
+          "etiqueta": "Ver Cuentas por Pagar (CxP)",
+          "descripcion": "Consultar obligaciones pendientes con proveedores y terceros.",
+          "es_sensible": false
+        },
+        "CREAR_CXP": {
+          "codigo": "CREAR_CXP",
+          "etiqueta": "Registrar obligaciones CxP",
+          "descripcion": "Crear nuevas cuentas por pagar a proveedores o servicios.",
+          "es_sensible": false
+        },
+        "PAGAR_CXP": {
+          "codigo": "PAGAR_CXP",
+          "etiqueta": "Ejecutar pagos de CxP",
+          "descripcion": "Desembolsar fondos desde cuentas financieras para amortizar deudas.",
+          "es_sensible": true
+        },
+        "CREAR_RENDICION": {
+          "codigo": "CREAR_RENDICION",
+          "etiqueta": "Registrar rendiciones y gastos",
+          "descripcion": "Presentar sustento de gastos operativos para revisión.",
+          "es_sensible": false
+        },
+        "APROBAR_RENDICION": {
+          "codigo": "APROBAR_RENDICION",
+          "etiqueta": "Aprobar o rechazar rendiciones",
+          "descripcion": "Autorizar el reembolso/imputación contable de rendiciones de gasto.",
+          "es_sensible": true
+        },
+        "VER_BALANCE_INICIAL": {
+          "codigo": "VER_BALANCE_INICIAL",
+          "etiqueta": "Ver Balance Inicial",
+          "descripcion": "Consultar el patrimonio de apertura por sucursal (RN-01).",
+          "es_sensible": false
+        },
+        "EDITAR_BALANCE_INICIAL": {
+          "codigo": "EDITAR_BALANCE_INICIAL",
+          "etiqueta": "Editar Balance Inicial",
+          "descripcion": "Modificar montos de capital de apertura en caja o bancos.",
+          "es_sensible": true
+        },
+        "VER_CUENTAS_BANCOS": {
+          "codigo": "VER_CUENTAS_BANCOS",
+          "etiqueta": "Ver cuentas financieras y liquidez",
+          "descripcion": "Visualizar saldos en cajas fuertes, bancos, billeteras y Kardex tesorería.",
+          "es_sensible": false
+        },
+        "GESTIONAR_CUENTAS_SEDE": {
+          "codigo": "GESTIONAR_CUENTAS_SEDE",
+          "etiqueta": "Gestionar cuentas de sucursal",
+          "descripcion": "Crear o configurar cuentas operativas vinculadas a la sede.",
+          "es_sensible": true
+        },
+        "GESTIONAR_CUENTAS_CORPORATIVAS": {
+          "codigo": "GESTIONAR_CUENTAS_CORPORATIVAS",
+          "etiqueta": "Gestionar cuentas corporativas",
+          "descripcion": "Crear o administrar cuentas bancarias corporativas multisede.",
+          "es_sensible": true
+        },
+        "TRANSFERIR_FONDOS": {
+          "codigo": "TRANSFERIR_FONDOS",
+          "etiqueta": "Transferir fondos entre cuentas",
+          "descripcion": "Ejecutar transferencias internas atómicas entre cuentas propias.",
+          "es_sensible": true
+        },
+        "CONCILIAR_MOVIMIENTOS": {
+          "codigo": "CONCILIAR_MOVIMIENTOS",
+          "etiqueta": "Conciliar movimientos bancarios",
+          "descripcion": "Marcar movimientos del libro de tesorería como conciliados con extracto.",
+          "es_sensible": true
+        },
+        "VER_PL": {
+          "codigo": "VER_PL",
+          "etiqueta": "Ver Estado de Resultados (P&L)",
+          "descripcion": "Consultar utilidad bruta, gastos devengados y utilidad neta.",
+          "es_sensible": false
+        },
+        "EXPORTAR_PL": {
+          "codigo": "EXPORTAR_PL",
+          "etiqueta": "Exportar Estado de Resultados",
+          "descripcion": "Descargar reportes financieros P&L para contabilidad o gerencia.",
+          "es_sensible": false
+        }
+      }
+    },
+    "graficos": {
+      "codigo": "graficos",
+      "orden": 10,
+      "etiqueta": "Gráficos e Inteligencia de Negocios (BI)",
+      "descripcion": "Dashboards analíticos por dominio: ejecutivo, rentabilidad P&L, liquidez, rotación comercial y embudo CRM.",
+      "es_sensible": true,
+      "acciones": {
+        "ACCESO": {
+          "codigo": "ACCESO",
+          "etiqueta": "Acceso al módulo BI",
+          "descripcion": "Ingresar al centro de analítica y tableros gerenciales.",
+          "es_sensible": false
+        },
+        "RESUMEN_EJECUTIVO": {
+          "codigo": "RESUMEN_EJECUTIVO",
+          "etiqueta": "Pestaña Resumen Ejecutivo",
+          "descripcion": "Ver KPIs globales de ventas, tickets e indicadores diarios.",
+          "es_sensible": false
+        },
+        "FINANZAS_PL": {
+          "codigo": "FINANZAS_PL",
+          "etiqueta": "Pestaña Finanzas y P&L",
+          "descripcion": "Analizar curvas de ingresos, costos, gastos e indicadores de margen.",
+          "es_sensible": true
+        },
+        "TESORERIA_LIQUIDEZ": {
+          "codigo": "TESORERIA_LIQUIDEZ",
+          "etiqueta": "Pestaña Tesorería y Liquidez",
+          "descripcion": "Inspeccionar flujo de efectivo, cuentas bancarias y cartera CxC/CxP.",
+          "es_sensible": true
+        },
+        "INVENTARIO_COMERCIAL": {
+          "codigo": "INVENTARIO_COMERCIAL",
+          "etiqueta": "Pestaña Inventario Comercial",
+          "descripcion": "Revisar valorización de stock, rotación ABC y quiebres.",
+          "es_sensible": false
+        },
+        "CLIENTES_CRM": {
+          "codigo": "CLIENTES_CRM",
+          "etiqueta": "Pestaña Clientes y CRM",
+          "descripcion": "Visualizar conversión del embudo comercial y recurrencia de cartera.",
+          "es_sensible": false
+        }
+      }
+    },
+    "crm_clientes": {
+      "codigo": "crm_clientes",
+      "orden": 11,
+      "etiqueta": "CRM y Directorio de Clientes",
+      "descripcion": "Cartera de clientes, embudo de oportunidades comerciales, seguimientos, reasignación y conversión a venta.",
+      "es_sensible": true,
+      "acciones": {
+        "VER_CLIENTES": {
+          "codigo": "VER_CLIENTES",
+          "etiqueta": "Ver directorio de clientes",
+          "descripcion": "Consultar fichas de clientes, historial comercial y segmentación.",
+          "es_sensible": false
+        },
+        "CREAR_EDITAR_CLIENTE": {
+          "codigo": "CREAR_EDITAR_CLIENTE",
+          "etiqueta": "Crear y editar clientes",
+          "descripcion": "Registrar nuevos clientes o actualizar sus datos tributarios/contacto.",
+          "es_sensible": false
+        },
+        "ELIMINAR_CLIENTE": {
+          "codigo": "ELIMINAR_CLIENTE",
+          "etiqueta": "Eliminar clientes",
+          "descripcion": "Retirar fichas de clientes sin documentos contables asociados.",
+          "es_sensible": true
+        },
+        "VER_EMBUDO": {
+          "codigo": "VER_EMBUDO",
+          "etiqueta": "Ver embudo de oportunidades",
+          "descripcion": "Visualizar tablero Kanban, lista de oportunidades y agenda comercial.",
+          "es_sensible": false
+        },
+        "CREAR_EDITAR_OPORTUNIDAD": {
+          "codigo": "CREAR_EDITAR_OPORTUNIDAD",
+          "etiqueta": "Crear y editar oportunidades",
+          "descripcion": "Registrar leads, avanzar etapas del pipeline y anotar seguimientos.",
+          "es_sensible": false
+        },
+        "ELIMINAR_OPORTUNIDAD": {
+          "codigo": "ELIMINAR_OPORTUNIDAD",
+          "etiqueta": "Eliminar oportunidades",
+          "descripcion": "Borrar oportunidades descartadas o duplicadas del embudo.",
+          "es_sensible": true
+        },
+        "REASIGNAR_OPORTUNIDAD": {
+          "codigo": "REASIGNAR_OPORTUNIDAD",
+          "etiqueta": "Reasignar ejecutivo / sucursal",
+          "descripcion": "Transferir la titularidad de oportunidades entre asesores.",
+          "es_sensible": true
+        },
+        "ENVIAR_A_POS": {
+          "codigo": "ENVIAR_A_POS",
+          "etiqueta": "Convertir oportunidad a POS",
+          "descripcion": "Enviar cotización ganada/cotizada directamente al carrito de ventas.",
+          "es_sensible": false
+        }
+      }
+    },
+    "calendario": {
+      "codigo": "calendario",
+      "orden": 12,
+      "etiqueta": "Calendario Corporativo y Operativo",
+      "descripcion": "Agenda de eventos globales y por sucursal, hitos de cobranza/pago y reprogramación de compromisos.",
+      "es_sensible": true,
+      "acciones": {
+        "VER_GLOBAL": {
+          "codigo": "VER_GLOBAL",
+          "etiqueta": "Ver calendario global",
+          "descripcion": "Visualizar eventos institucionales y feriados de toda la empresa.",
+          "es_sensible": false
+        },
+        "GESTIONAR_GLOBAL": {
+          "codigo": "GESTIONAR_GLOBAL",
+          "etiqueta": "Gestionar eventos globales",
+          "descripcion": "Crear, editar o eliminar actividades en el calendario corporativo.",
+          "es_sensible": true
+        },
+        "VER_SUCURSAL": {
+          "codigo": "VER_SUCURSAL",
+          "etiqueta": "Ver calendario de sucursal",
+          "descripcion": "Consultar agenda operativa, vencimientos y seguimientos de la sede.",
+          "es_sensible": false
+        },
+        "GESTIONAR_SUCURSAL": {
+          "codigo": "GESTIONAR_SUCURSAL",
+          "etiqueta": "Gestionar eventos de sucursal",
+          "descripcion": "Programar, modificar o retirar eventos internos de la sede.",
+          "es_sensible": false
+        },
+        "REPROGRAMAR_FINANZAS": {
+          "codigo": "REPROGRAMAR_FINANZAS",
+          "etiqueta": "Reprogramar vencimientos financieros",
+          "descripcion": "Mover fechas de compromisos CxC/CxP desde la agenda.",
+          "es_sensible": true
+        },
+        "REPROGRAMAR_CRM": {
+          "codigo": "REPROGRAMAR_CRM",
+          "etiqueta": "Reprogramar contactos CRM",
+          "descripcion": "Ajustar fechas de próximos seguimientos comerciales desde calendario.",
+          "es_sensible": false
+        }
+      }
+    },
+    "empresa": {
+      "codigo": "empresa",
+      "orden": 13,
+      "etiqueta": "Configuración de Empresa y Gobierno",
+      "descripcion": "Datos fiscales, integración PSE Nubefact, sucursales, series SUNAT, medios de pago, roles y usuarios.",
+      "es_sensible": true,
+      "acciones": {
+        "ACCESO": {
+          "codigo": "ACCESO",
+          "etiqueta": "Acceso a Configuración de Empresa",
+          "descripcion": "Ingresar al panel administrativo de configuración organizacional.",
+          "es_sensible": false
+        },
+        "EDITAR_DATOS_UBI": {
+          "codigo": "EDITAR_DATOS_UBI",
+          "etiqueta": "Editar datos fiscales y ubigeo",
+          "descripcion": "Modificar RUC, razón social, dirección fiscal y logotipo.",
+          "es_sensible": true
+        },
+        "CONFIGURAR_NUBEFACT": {
+          "codigo": "CONFIGURAR_NUBEFACT",
+          "etiqueta": "Configurar credenciales PSE / Nubefact",
+          "descripcion": "Administrar modo de facturación electrónica, ruta API y tokens.",
+          "es_sensible": true
+        },
+        "GESTIONAR_SUCURSALES": {
+          "codigo": "GESTIONAR_SUCURSALES",
+          "etiqueta": "Gestionar sucursales",
+          "descripcion": "Dar de alta, editar o desactivar sedes operativas de la empresa.",
+          "es_sensible": true
+        },
+        "GESTIONAR_SERIES": {
+          "codigo": "GESTIONAR_SERIES",
+          "etiqueta": "Gestionar series y correlativos",
+          "descripcion": "Configurar series F001/B001/NV01 asignadas a cada establecimiento.",
+          "es_sensible": true
+        },
+        "GESTIONAR_METODOS_PAGO": {
+          "codigo": "GESTIONAR_METODOS_PAGO",
+          "etiqueta": "Gestionar métodos de pago",
+          "descripcion": "Habilitar medios de cobro, cuentas destino y recargos/condiciones.",
+          "es_sensible": true
+        },
+        "GESTIONAR_ROLES": {
+          "codigo": "GESTIONAR_ROLES",
+          "etiqueta": "Gestionar roles y matriz RBAC",
+          "descripcion": "Crear, clonar, editar o eliminar roles y sus permisos de seguridad.",
+          "es_sensible": true
+        },
+        "GESTIONAR_USUARIOS": {
+          "codigo": "GESTIONAR_USUARIOS",
+          "etiqueta": "Gestionar usuarios del sistema",
+          "descripcion": "Crear cuentas de personal, asignar roles/sedes y activar o suspender accesos.",
+          "es_sensible": true
+        }
+      }
+    },
+    "auditoria": {
+      "codigo": "auditoria",
+      "orden": 14,
+      "etiqueta": "Auditoría y Bitácora Inmutable",
+      "descripcion": "Trazabilidad forense de operaciones críticas (solo lectura estricta), payloads JSON y exportación.",
+      "es_sensible": true,
+      "acciones": {
+        "VER_SUCURSAL": {
+          "codigo": "VER_SUCURSAL",
+          "etiqueta": "Ver bitácora de sucursal",
+          "descripcion": "Consultar eventos de auditoría generados en la sucursal asignada.",
+          "es_sensible": false
+        },
+        "VER_GLOBAL": {
+          "codigo": "VER_GLOBAL",
+          "etiqueta": "Ver bitácora global multisede",
+          "descripcion": "Auditar la trazabilidad completa de todas las sucursales.",
+          "es_sensible": true
+        },
+        "INSPECCIONAR_JSON": {
+          "codigo": "INSPECCIONAR_JSON",
+          "etiqueta": "Inspeccionar payload JSON (antes/después)",
+          "descripcion": "Abrir el detalle técnico de valores previos y nuevos por transacción.",
+          "es_sensible": true
+        },
+        "EXPORTAR_BITACORA": {
+          "codigo": "EXPORTAR_BITACORA",
+          "etiqueta": "Exportar bitácora de auditoría",
+          "descripcion": "Descargar registros filtrados de auditoría para control interno.",
+          "es_sensible": true
+        }
+      }
+    }
+  },
   "roles": {
     "MASTER": {
+      "id": "MASTER",
+      "nombre": "Master",
+      "descripcion": "Gobierno corporativo total con alcance global multisede y control absoluto de seguridad.",
+      "es_sistema": true,
       "scope": "GLOBAL",
       "permissions": {
-        "perfil": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": true, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "clientes": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": true, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "crm": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": true, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "calendario_global": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": true, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "calendario_sucursal": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": true, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "ventas_caja": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": true, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "rendiciones_cxc_cxp": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": true, "APROBAR_RENDICION": true, "TRANSFERIR": false, "CONCILIAR": false },
-        "graficos_rendimiento": { "VER": true, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "tbf": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": true, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "inventario": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": true, "ANULAR": true, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "empresa": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": true, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "auditoria": { "VER": true, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "familias_categorias": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": true, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "cotizaciones_pos_crm": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "cuentas_por_pagar_crear": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "desbloquear_terminal_caja": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "reprogramar_calendario": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "cuentas_financieras": { "VER": true, "CREAR": true, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": true, "CONCILIAR": true }
+        "alcance": {
+          "GLOBAL": true,
+          "SUCURSAL": false,
+          "almacenes_sucursal": true
+        },
+        "perfil": {
+          "VER": true,
+          "EDITAR_DATOS": true,
+          "EDITAR_ACCESO": true
+        },
+        "ventas_pos": {
+          "ACCESO": true,
+          "VENDER_CONTADO": true,
+          "VENDER_CREDITO": true,
+          "APLICAR_DESCUENTO": true,
+          "COTIZAR_A_CRM": true
+        },
+        "caja": {
+          "VER": true,
+          "ABRIR_CERRAR_CAJA": true,
+          "REGISTRAR_MOVIMIENTO_CAJA": true,
+          "FILTROS_CAJA_ADMIN": true,
+          "CONSOLIDAR_CIERRE_A_CUENTA": true,
+          "DESBLOQUEAR_TERMINAL": true
+        },
+        "tbf": {
+          "VER": true,
+          "DESCARGAR_CPE": true,
+          "CONSULTAR_SUNAT": true,
+          "ANULAR_COMPROBANTE": true
+        },
+        "inventario_catalogo": {
+          "VER_PRODUCTOS": true,
+          "CREAR_PRODUCTO": true,
+          "EDITAR_PRODUCTO": true,
+          "ELIMINAR_PRODUCTO": true,
+          "VER_COSTOS_COMPRA": true,
+          "GESTIONAR_SERVICIOS": true,
+          "GESTIONAR_FAMILIAS_CATEGORIAS": true,
+          "IMPORTAR_DATASET": true
+        },
+        "logistica": {
+          "GESTIONAR_ALMACENES": true,
+          "GESTIONAR_LOTES": true,
+          "VER_KARDEX": true,
+          "AJUSTE_MANUAL_KARDEX": true,
+          "VER_TRASPASOS": true,
+          "CREAR_TRASPASO": true,
+          "APROBAR_TRASPASO": true
+        },
+        "promociones": {
+          "VER": true,
+          "CREAR": true,
+          "EDITAR": true,
+          "ELIMINAR": true
+        },
+        "tesoreria": {
+          "VER_CXC": true,
+          "COBRAR_CXC": true,
+          "VER_CXP": true,
+          "CREAR_CXP": true,
+          "PAGAR_CXP": true,
+          "CREAR_RENDICION": true,
+          "APROBAR_RENDICION": true,
+          "VER_BALANCE_INICIAL": true,
+          "EDITAR_BALANCE_INICIAL": true,
+          "VER_CUENTAS_BANCOS": true,
+          "GESTIONAR_CUENTAS_SEDE": true,
+          "GESTIONAR_CUENTAS_CORPORATIVAS": true,
+          "TRANSFERIR_FONDOS": true,
+          "CONCILIAR_MOVIMIENTOS": true,
+          "VER_PL": true,
+          "EXPORTAR_PL": true
+        },
+        "graficos": {
+          "ACCESO": true,
+          "RESUMEN_EJECUTIVO": true,
+          "FINANZAS_PL": true,
+          "TESORERIA_LIQUIDEZ": true,
+          "INVENTARIO_COMERCIAL": true,
+          "CLIENTES_CRM": true
+        },
+        "crm_clientes": {
+          "VER_CLIENTES": true,
+          "CREAR_EDITAR_CLIENTE": true,
+          "ELIMINAR_CLIENTE": true,
+          "VER_EMBUDO": true,
+          "CREAR_EDITAR_OPORTUNIDAD": true,
+          "ELIMINAR_OPORTUNIDAD": true,
+          "REASIGNAR_OPORTUNIDAD": true,
+          "ENVIAR_A_POS": true
+        },
+        "calendario": {
+          "VER_GLOBAL": true,
+          "GESTIONAR_GLOBAL": true,
+          "VER_SUCURSAL": true,
+          "GESTIONAR_SUCURSAL": true,
+          "REPROGRAMAR_FINANZAS": true,
+          "REPROGRAMAR_CRM": true
+        },
+        "empresa": {
+          "ACCESO": true,
+          "EDITAR_DATOS_UBI": true,
+          "CONFIGURAR_NUBEFACT": true,
+          "GESTIONAR_SUCURSALES": true,
+          "GESTIONAR_SERIES": true,
+          "GESTIONAR_METODOS_PAGO": true,
+          "GESTIONAR_ROLES": true,
+          "GESTIONAR_USUARIOS": true
+        },
+        "auditoria": {
+          "VER_SUCURSAL": true,
+          "VER_GLOBAL": true,
+          "INSPECCIONAR_JSON": true,
+          "EXPORTAR_BITACORA": true
+        }
       }
     },
     "ADMINISTRADOR": {
+      "id": "ADMINISTRADOR",
+      "nombre": "Administrador",
+      "descripcion": "Dirección operativa, comercial y administrativa restringida a su sucursal asignada.",
+      "es_sistema": true,
       "scope": "SUCURSAL",
       "permissions": {
-        "perfil": { "VER": true, "CREAR": false, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "clientes": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "crm": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": true, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "calendario_global": { "VER": true, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "calendario_sucursal": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": true, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "ventas_caja": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": true, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "rendiciones_cxc_cxp": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": true, "APROBAR_RENDICION": true, "TRANSFERIR": false, "CONCILIAR": false },
-        "graficos_rendimiento": { "VER": true, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "tbf": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": true, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "inventario": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": true, "ANULAR": true, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "empresa": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "auditoria": { "VER": true, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "familias_categorias": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": true, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "cotizaciones_pos_crm": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "cuentas_por_pagar_crear": { "VER": true, "CREAR": true, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "desbloquear_terminal_caja": { "VER": false, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "reprogramar_calendario": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "cuentas_financieras": { "VER": true, "CREAR": true, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": true, "CONCILIAR": true }
+        "alcance": {
+          "GLOBAL": false,
+          "SUCURSAL": true,
+          "almacenes_sucursal": true
+        },
+        "perfil": {
+          "VER": true,
+          "EDITAR_DATOS": true,
+          "EDITAR_ACCESO": true
+        },
+        "ventas_pos": {
+          "ACCESO": true,
+          "VENDER_CONTADO": true,
+          "VENDER_CREDITO": true,
+          "APLICAR_DESCUENTO": true,
+          "COTIZAR_A_CRM": true
+        },
+        "caja": {
+          "VER": true,
+          "ABRIR_CERRAR_CAJA": true,
+          "REGISTRAR_MOVIMIENTO_CAJA": true,
+          "FILTROS_CAJA_ADMIN": true,
+          "CONSOLIDAR_CIERRE_A_CUENTA": true,
+          "DESBLOQUEAR_TERMINAL": false
+        },
+        "tbf": {
+          "VER": true,
+          "DESCARGAR_CPE": true,
+          "CONSULTAR_SUNAT": true,
+          "ANULAR_COMPROBANTE": true
+        },
+        "inventario_catalogo": {
+          "VER_PRODUCTOS": true,
+          "CREAR_PRODUCTO": true,
+          "EDITAR_PRODUCTO": true,
+          "ELIMINAR_PRODUCTO": false,
+          "VER_COSTOS_COMPRA": true,
+          "GESTIONAR_SERVICIOS": true,
+          "GESTIONAR_FAMILIAS_CATEGORIAS": true,
+          "IMPORTAR_DATASET": true
+        },
+        "logistica": {
+          "GESTIONAR_ALMACENES": true,
+          "GESTIONAR_LOTES": true,
+          "VER_KARDEX": true,
+          "AJUSTE_MANUAL_KARDEX": true,
+          "VER_TRASPASOS": true,
+          "CREAR_TRASPASO": true,
+          "APROBAR_TRASPASO": true
+        },
+        "promociones": {
+          "VER": true,
+          "CREAR": true,
+          "EDITAR": true,
+          "ELIMINAR": true
+        },
+        "tesoreria": {
+          "VER_CXC": true,
+          "COBRAR_CXC": true,
+          "VER_CXP": true,
+          "CREAR_CXP": true,
+          "PAGAR_CXP": true,
+          "CREAR_RENDICION": true,
+          "APROBAR_RENDICION": true,
+          "VER_BALANCE_INICIAL": true,
+          "EDITAR_BALANCE_INICIAL": false,
+          "VER_CUENTAS_BANCOS": true,
+          "GESTIONAR_CUENTAS_SEDE": true,
+          "GESTIONAR_CUENTAS_CORPORATIVAS": false,
+          "TRANSFERIR_FONDOS": true,
+          "CONCILIAR_MOVIMIENTOS": true,
+          "VER_PL": true,
+          "EXPORTAR_PL": true
+        },
+        "graficos": {
+          "ACCESO": true,
+          "RESUMEN_EJECUTIVO": true,
+          "FINANZAS_PL": true,
+          "TESORERIA_LIQUIDEZ": true,
+          "INVENTARIO_COMERCIAL": true,
+          "CLIENTES_CRM": true
+        },
+        "crm_clientes": {
+          "VER_CLIENTES": true,
+          "CREAR_EDITAR_CLIENTE": true,
+          "ELIMINAR_CLIENTE": false,
+          "VER_EMBUDO": true,
+          "CREAR_EDITAR_OPORTUNIDAD": true,
+          "ELIMINAR_OPORTUNIDAD": true,
+          "REASIGNAR_OPORTUNIDAD": true,
+          "ENVIAR_A_POS": true
+        },
+        "calendario": {
+          "VER_GLOBAL": true,
+          "GESTIONAR_GLOBAL": false,
+          "VER_SUCURSAL": true,
+          "GESTIONAR_SUCURSAL": true,
+          "REPROGRAMAR_FINANZAS": true,
+          "REPROGRAMAR_CRM": true
+        },
+        "empresa": {
+          "ACCESO": true,
+          "EDITAR_DATOS_UBI": true,
+          "CONFIGURAR_NUBEFACT": false,
+          "GESTIONAR_SUCURSALES": true,
+          "GESTIONAR_SERIES": true,
+          "GESTIONAR_METODOS_PAGO": true,
+          "GESTIONAR_ROLES": false,
+          "GESTIONAR_USUARIOS": true
+        },
+        "auditoria": {
+          "VER_SUCURSAL": true,
+          "VER_GLOBAL": false,
+          "INSPECCIONAR_JSON": true,
+          "EXPORTAR_BITACORA": true
+        }
       }
     },
     "CAJERO": {
+      "id": "CAJERO",
+      "nombre": "Cajero",
+      "descripcion": "Atención en punto de venta, cobros de turno, emisión de CPE, cobranza CxC y gestión comercial de clientes.",
+      "es_sistema": true,
       "scope": "SUCURSAL",
       "permissions": {
-        "perfil": { "VER": true, "CREAR": false, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "clientes": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "crm": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "calendario_global": { "VER": true, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "calendario_sucursal": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "ventas_caja": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "rendiciones_cxc_cxp": { "VER": true, "CREAR": true, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "graficos_rendimiento": { "VER": false, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "tbf": { "VER": true, "CREAR": true, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "inventario": { "VER": true, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "empresa": { "VER": false, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "auditoria": { "VER": false, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "familias_categorias": { "VER": true, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "cotizaciones_pos_crm": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "cuentas_por_pagar_crear": { "VER": false, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "desbloquear_terminal_caja": { "VER": false, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "reprogramar_calendario": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "cuentas_financieras": { "VER": false, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false }
+        "alcance": {
+          "GLOBAL": false,
+          "SUCURSAL": true,
+          "almacenes_sucursal": false
+        },
+        "perfil": {
+          "VER": true,
+          "EDITAR_DATOS": true,
+          "EDITAR_ACCESO": true
+        },
+        "ventas_pos": {
+          "ACCESO": true,
+          "VENDER_CONTADO": true,
+          "VENDER_CREDITO": true,
+          "APLICAR_DESCUENTO": false,
+          "COTIZAR_A_CRM": true
+        },
+        "caja": {
+          "VER": true,
+          "ABRIR_CERRAR_CAJA": true,
+          "REGISTRAR_MOVIMIENTO_CAJA": true,
+          "FILTROS_CAJA_ADMIN": false,
+          "CONSOLIDAR_CIERRE_A_CUENTA": false,
+          "DESBLOQUEAR_TERMINAL": false
+        },
+        "tbf": {
+          "VER": true,
+          "DESCARGAR_CPE": true,
+          "CONSULTAR_SUNAT": true,
+          "ANULAR_COMPROBANTE": false
+        },
+        "inventario_catalogo": {
+          "VER_PRODUCTOS": true,
+          "CREAR_PRODUCTO": false,
+          "EDITAR_PRODUCTO": false,
+          "ELIMINAR_PRODUCTO": false,
+          "VER_COSTOS_COMPRA": false,
+          "GESTIONAR_SERVICIOS": false,
+          "GESTIONAR_FAMILIAS_CATEGORIAS": false,
+          "IMPORTAR_DATASET": false
+        },
+        "logistica": {
+          "GESTIONAR_ALMACENES": false,
+          "GESTIONAR_LOTES": false,
+          "VER_KARDEX": false,
+          "AJUSTE_MANUAL_KARDEX": false,
+          "VER_TRASPASOS": false,
+          "CREAR_TRASPASO": false,
+          "APROBAR_TRASPASO": false
+        },
+        "promociones": {
+          "VER": true,
+          "CREAR": false,
+          "EDITAR": false,
+          "ELIMINAR": false
+        },
+        "tesoreria": {
+          "VER_CXC": true,
+          "COBRAR_CXC": true,
+          "VER_CXP": false,
+          "CREAR_CXP": false,
+          "PAGAR_CXP": false,
+          "CREAR_RENDICION": false,
+          "APROBAR_RENDICION": false,
+          "VER_BALANCE_INICIAL": false,
+          "EDITAR_BALANCE_INICIAL": false,
+          "VER_CUENTAS_BANCOS": false,
+          "GESTIONAR_CUENTAS_SEDE": false,
+          "GESTIONAR_CUENTAS_CORPORATIVAS": false,
+          "TRANSFERIR_FONDOS": false,
+          "CONCILIAR_MOVIMIENTOS": false,
+          "VER_PL": false,
+          "EXPORTAR_PL": false
+        },
+        "graficos": {
+          "ACCESO": false,
+          "RESUMEN_EJECUTIVO": false,
+          "FINANZAS_PL": false,
+          "TESORERIA_LIQUIDEZ": false,
+          "INVENTARIO_COMERCIAL": false,
+          "CLIENTES_CRM": false
+        },
+        "crm_clientes": {
+          "VER_CLIENTES": true,
+          "CREAR_EDITAR_CLIENTE": true,
+          "ELIMINAR_CLIENTE": false,
+          "VER_EMBUDO": true,
+          "CREAR_EDITAR_OPORTUNIDAD": true,
+          "ELIMINAR_OPORTUNIDAD": false,
+          "REASIGNAR_OPORTUNIDAD": false,
+          "ENVIAR_A_POS": true
+        },
+        "calendario": {
+          "VER_GLOBAL": true,
+          "GESTIONAR_GLOBAL": false,
+          "VER_SUCURSAL": true,
+          "GESTIONAR_SUCURSAL": true,
+          "REPROGRAMAR_FINANZAS": false,
+          "REPROGRAMAR_CRM": true
+        },
+        "empresa": {
+          "ACCESO": false,
+          "EDITAR_DATOS_UBI": false,
+          "CONFIGURAR_NUBEFACT": false,
+          "GESTIONAR_SUCURSALES": false,
+          "GESTIONAR_SERIES": false,
+          "GESTIONAR_METODOS_PAGO": false,
+          "GESTIONAR_ROLES": false,
+          "GESTIONAR_USUARIOS": false
+        },
+        "auditoria": {
+          "VER_SUCURSAL": false,
+          "VER_GLOBAL": false,
+          "INSPECCIONAR_JSON": false,
+          "EXPORTAR_BITACORA": false
+        }
       }
     },
     "ALMACENERO": {
+      "id": "ALMACENERO",
+      "nombre": "Almacenero",
+      "descripcion": "Control físico de almacenes, lotes, Kardex, catálogo, familias e importación/traspasos de stock en sede.",
+      "es_sistema": true,
       "scope": "SUCURSAL",
       "permissions": {
-        "perfil": { "VER": true, "CREAR": false, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "clientes": { "VER": false, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "crm": { "VER": false, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "calendario_global": { "VER": true, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "calendario_sucursal": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "ventas_caja": { "VER": false, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "rendiciones_cxc_cxp": { "VER": false, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "graficos_rendimiento": { "VER": false, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "tbf": { "VER": false, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "inventario": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": false, "TRANSPASAR": true, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "empresa": { "VER": false, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "auditoria": { "VER": false, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "familias_categorias": { "VER": true, "CREAR": true, "EDITAR": true, "ELIMINAR": true, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "cotizaciones_pos_crm": { "VER": false, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "cuentas_por_pagar_crear": { "VER": false, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "desbloquear_terminal_caja": { "VER": false, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "reprogramar_calendario": { "VER": false, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false },
-        "cuentas_financieras": { "VER": false, "CREAR": false, "EDITAR": false, "ELIMINAR": false, "TRANSPASAR": false, "ANULAR": false, "APROBAR_RENDICION": false, "TRANSFERIR": false, "CONCILIAR": false }
+        "alcance": {
+          "GLOBAL": false,
+          "SUCURSAL": true,
+          "almacenes_sucursal": true
+        },
+        "perfil": {
+          "VER": true,
+          "EDITAR_DATOS": true,
+          "EDITAR_ACCESO": true
+        },
+        "ventas_pos": {
+          "ACCESO": false,
+          "VENDER_CONTADO": false,
+          "VENDER_CREDITO": false,
+          "APLICAR_DESCUENTO": false,
+          "COTIZAR_A_CRM": false
+        },
+        "caja": {
+          "VER": false,
+          "ABRIR_CERRAR_CAJA": false,
+          "REGISTRAR_MOVIMIENTO_CAJA": false,
+          "FILTROS_CAJA_ADMIN": false,
+          "CONSOLIDAR_CIERRE_A_CUENTA": false,
+          "DESBLOQUEAR_TERMINAL": false
+        },
+        "tbf": {
+          "VER": false,
+          "DESCARGAR_CPE": false,
+          "CONSULTAR_SUNAT": false,
+          "ANULAR_COMPROBANTE": false
+        },
+        "inventario_catalogo": {
+          "VER_PRODUCTOS": true,
+          "CREAR_PRODUCTO": true,
+          "EDITAR_PRODUCTO": true,
+          "ELIMINAR_PRODUCTO": false,
+          "VER_COSTOS_COMPRA": true,
+          "GESTIONAR_SERVICIOS": false,
+          "GESTIONAR_FAMILIAS_CATEGORIAS": true,
+          "IMPORTAR_DATASET": true
+        },
+        "logistica": {
+          "GESTIONAR_ALMACENES": true,
+          "GESTIONAR_LOTES": true,
+          "VER_KARDEX": true,
+          "AJUSTE_MANUAL_KARDEX": true,
+          "VER_TRASPASOS": true,
+          "CREAR_TRASPASO": true,
+          "APROBAR_TRASPASO": true
+        },
+        "promociones": {
+          "VER": false,
+          "CREAR": false,
+          "EDITAR": false,
+          "ELIMINAR": false
+        },
+        "tesoreria": {
+          "VER_CXC": false,
+          "COBRAR_CXC": false,
+          "VER_CXP": false,
+          "CREAR_CXP": false,
+          "PAGAR_CXP": false,
+          "CREAR_RENDICION": false,
+          "APROBAR_RENDICION": false,
+          "VER_BALANCE_INICIAL": false,
+          "EDITAR_BALANCE_INICIAL": false,
+          "VER_CUENTAS_BANCOS": false,
+          "GESTIONAR_CUENTAS_SEDE": false,
+          "GESTIONAR_CUENTAS_CORPORATIVAS": false,
+          "TRANSFERIR_FONDOS": false,
+          "CONCILIAR_MOVIMIENTOS": false,
+          "VER_PL": false,
+          "EXPORTAR_PL": false
+        },
+        "graficos": {
+          "ACCESO": false,
+          "RESUMEN_EJECUTIVO": false,
+          "FINANZAS_PL": false,
+          "TESORERIA_LIQUIDEZ": false,
+          "INVENTARIO_COMERCIAL": false,
+          "CLIENTES_CRM": false
+        },
+        "crm_clientes": {
+          "VER_CLIENTES": false,
+          "CREAR_EDITAR_CLIENTE": false,
+          "ELIMINAR_CLIENTE": false,
+          "VER_EMBUDO": false,
+          "CREAR_EDITAR_OPORTUNIDAD": false,
+          "ELIMINAR_OPORTUNIDAD": false,
+          "REASIGNAR_OPORTUNIDAD": false,
+          "ENVIAR_A_POS": false
+        },
+        "calendario": {
+          "VER_GLOBAL": true,
+          "GESTIONAR_GLOBAL": false,
+          "VER_SUCURSAL": true,
+          "GESTIONAR_SUCURSAL": true,
+          "REPROGRAMAR_FINANZAS": false,
+          "REPROGRAMAR_CRM": false
+        },
+        "empresa": {
+          "ACCESO": false,
+          "EDITAR_DATOS_UBI": false,
+          "CONFIGURAR_NUBEFACT": false,
+          "GESTIONAR_SUCURSALES": false,
+          "GESTIONAR_SERIES": false,
+          "GESTIONAR_METODOS_PAGO": false,
+          "GESTIONAR_ROLES": false,
+          "GESTIONAR_USUARIOS": false
+        },
+        "auditoria": {
+          "VER_SUCURSAL": false,
+          "VER_GLOBAL": false,
+          "INSPECCIONAR_JSON": false,
+          "EXPORTAR_BITACORA": false
+        }
       }
     }
   }

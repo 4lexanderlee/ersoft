@@ -6,7 +6,7 @@ import { calculateProfitLoss } from '../src/utils/profitLossCalculations.js';
 import {
   buildSeedLedger, createAccount, updateAccount, applyMovement, applyTransfer, toggleConciliacion,
   calcularLiquidez, totalesPendientes, cuentaAtiendeSucursal, calcularEfectivoDepositable,
-  esMovimientoNoOperativo, round2,
+  esMovimientoNoOperativo, normalizeMetodoPago, resolveAccountForPaymentMethod, round2,
 } from '../src/utils/treasuryLedger.js';
 
 const base = { id: 1, tipo: 'POR_COBRAR', cliente_proveedor_nombre: 'Cliente', comprobante_referencia: 'NV01-1', concepto: 'Venta', sucursal_id: '1', monto_total: 100, monto_pagado: 0, saldo_pendiente: 100, moneda: 'PEN', fecha_emision: '2026-01-01', fecha_vencimiento: '2026-12-31', estado: 'PENDIENTE', abonos: [] };
@@ -223,4 +223,86 @@ test('RBAC cuentas_financieras: MASTER global, ADMINISTRADOR su sede, CAJERO y A
   assert.equal(p('MASTER').EDITAR, false);
   // El cajero cobra cuotas CxC (selecciona cuenta de su sede) sin acceso a editar o conciliar cuentas.
   assert.equal(RBAC_MATRIX.CAJERO.permissions.tesoreria_cxc.EDITAR, true);
+});
+
+test('resolveAccountForPaymentMethod: cuenta corporativa, mapeo por sucursal, fallback y efectivo sin duplicación', () => {
+  const s0 = emptyLedger();
+  const rCorp = createAccount(s0, { nombre: 'BCP Corporativa', tipo_cuenta: 'BANCO', es_corporativa: true, saldo_inicial: 5000 }, CTX);
+  const rYape1 = createAccount(rCorp.state, { nombre: 'Yape Sede Principal', tipo_cuenta: 'BILLETERA_DIGITAL', sucursal_id: '1', saldo_inicial: 0 }, CTX);
+  const rYape2 = createAccount(rYape1.state, { nombre: 'Yape Sede Norte', tipo_cuenta: 'BILLETERA_DIGITAL', sucursal_id: '2', saldo_inicial: 0 }, CTX);
+  const rCaja1 = createAccount(rYape2.state, { nombre: 'Caja Fuerte Sede 1', tipo_cuenta: 'EFECTIVO', sucursal_id: '1', saldo_inicial: 500 }, CTX);
+  const cuentas = rCaja1.state.cuentas;
+
+  // 1. EFECTIVO / CAJA_TURNO_ACTIVA => retorna null (entra solo a sesión de caja, sin duplicar en tesorería)
+  const metodoEfectivo = normalizeMetodoPago({
+    id: 'cash',
+    nombre: 'Efectivo',
+    codigo: 'EFECTIVO',
+    es_efectivo: true,
+    modo_enrutamiento: 'CAJA_TURNO_ACTIVA',
+  });
+  assert.equal(resolveAccountForPaymentMethod(metodoEfectivo, '1', cuentas), null);
+
+  // 2. CUENTA_CORPORATIVA => retorna exactamente la cuenta corporativa activa
+  const metodoTransferencia = normalizeMetodoPago({
+    id: 'bank',
+    nombre: 'Transferencia BCP',
+    codigo: 'TRANSFERENCIA',
+    requiere_referencia: true,
+    modo_enrutamiento: 'CUENTA_CORPORATIVA',
+    cuenta_corporativa_id: rCorp.cuenta.id,
+  });
+  assert.equal(resolveAccountForPaymentMethod(metodoTransferencia, '1', cuentas)?.id, rCorp.cuenta.id);
+  assert.equal(resolveAccountForPaymentMethod(metodoTransferencia, '3', cuentas)?.id, rCorp.cuenta.id);
+  // Si el método está inactivo => retorna null
+  assert.equal(resolveAccountForPaymentMethod({ ...metodoTransferencia, activo: false }, '1', cuentas), null);
+  // Si apunta a una cuenta que NO es corporativa en modo CUENTA_CORPORATIVA => retorna null
+  assert.equal(
+    resolveAccountForPaymentMethod({ ...metodoTransferencia, cuenta_corporativa_id: rYape1.cuenta.id }, '1', cuentas),
+    null,
+  );
+
+  // 3. CUENTA_POR_SUCURSAL => enruta a la cuenta de cada sede y usa fallback corporativo si la sede no tiene cuenta
+  const metodoYape = normalizeMetodoPago({
+    id: 'digital',
+    nombre: 'Yape / Plin',
+    codigo: 'YAPE',
+    modo_enrutamiento: 'CUENTA_POR_SUCURSAL',
+    mapeo_sucursales: { '1': rYape1.cuenta.id, '2': rYape2.cuenta.id },
+    cuenta_corporativa_id: rCorp.cuenta.id,
+  });
+  assert.equal(resolveAccountForPaymentMethod(metodoYape, '1', cuentas)?.id, rYape1.cuenta.id);
+  assert.equal(resolveAccountForPaymentMethod(metodoYape, '2', cuentas)?.id, rYape2.cuenta.id);
+  // Fallback: Sede '4' (ej. Talleres Huaraz) sin cuenta propia cae en la cuenta corporativa de respaldo
+  assert.equal(resolveAccountForPaymentMethod(metodoYape, '4', cuentas)?.id, rCorp.cuenta.id);
+
+  // Si la cuenta de la Sede '1' se desactiva, también aplica fallback corporativo automáticamente
+  const cuentasSede1Inactiva = updateAccount(rCaja1.state, rYape1.cuenta.id, { activa: false }).state.cuentas;
+  assert.equal(resolveAccountForPaymentMethod(metodoYape, '1', cuentasSede1Inactiva)?.id, rCorp.cuenta.id);
+
+  // 4. Simulación de cobro POS digital vs efectivo: solo digital impacta movimientosTesoreria con origen VENTA y POR_CONCILIAR
+  const destinoDigital = resolveAccountForPaymentMethod(metodoYape, '1', rCaja1.state.cuentas);
+  assert.ok(destinoDigital);
+  const postVentaDigital = applyMovement(rCaja1.state, {
+    cuenta_id: destinoDigital.id,
+    tipo: 'INGRESO',
+    monto: 240,
+    origen_modulo: 'VENTA',
+    referencia_documento: 'B001-000901',
+    sucursal_id: '1',
+    concepto: 'Venta POS B001-000901 (Yape / Plin)',
+  }, CTX);
+  assert.equal(postVentaDigital.movimiento.origen_modulo, 'VENTA');
+  assert.equal(postVentaDigital.movimiento.estado_conciliacion, 'POR_CONCILIAR');
+  assert.equal(postVentaDigital.state.cuentas.find((c) => c.id === rYape1.cuenta.id).saldo_actual, 240);
+  // Y no altera el efectivo depositable al cierre de caja del turno (físico 800, apertura 100 => 700 limpios)
+  assert.equal(
+    calcularEfectivoDepositable({
+      montoFisico: 800,
+      montoApertura: 100,
+      movimientos: postVentaDigital.state.movimientos,
+      cajaSesionId: 'CAJA-TURNO-1',
+    }),
+    700,
+  );
 });

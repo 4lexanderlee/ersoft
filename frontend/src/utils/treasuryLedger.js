@@ -308,3 +308,239 @@ export const calcularEfectivoDepositable = ({ montoFisico, montoApertura = 0, mo
     }, 0);
   return Math.max(0, round2((Number(montoFisico) || 0) - (Number(montoApertura) || 0) - neto));
 };
+
+/* ─── Enrutamiento de Métodos de Pago hacia Cuentas Financieras ──────────── */
+
+export const MODOS_ENRUTAMIENTO_PAGO = [
+  'CAJA_TURNO_ACTIVA',
+  'CUENTA_CORPORATIVA',
+  'CUENTA_POR_SUCURSAL',
+];
+
+export const CODIGOS_METODO_PAGO = [
+  'EFECTIVO',
+  'YAPE',
+  'PLIN',
+  'TRANSFERENCIA',
+  'TARJETA_POS',
+  'DEPOSITO',
+  'OTRO',
+];
+
+export const DEFAULT_METODOS_PAGO = [
+  {
+    id: 'cash',
+    nombre: 'Efectivo',
+    codigo: 'EFECTIVO',
+    tipo: 'cash',
+    es_efectivo: true,
+    requiere_referencia: false,
+    comision_porcentaje: 0,
+    disponible_en_pos: true,
+    disponible_en_tesoreria: true,
+    activo: true,
+    modo_enrutamiento: 'CAJA_TURNO_ACTIVA',
+    cuenta_corporativa_id: null,
+    mapeo_sucursales: {},
+    descripcion: 'Cobros físicos en efectivo que ingresan a la sesión activa de caja y se consolidan al cerrar turno.',
+    moneda: 'PEN',
+    detalles: {},
+  },
+  {
+    id: 'digital',
+    nombre: 'Billetera electrónica',
+    codigo: 'YAPE',
+    tipo: 'digital',
+    es_efectivo: false,
+    requiere_referencia: false,
+    comision_porcentaje: 0,
+    disponible_en_pos: true,
+    disponible_en_tesoreria: true,
+    activo: true,
+    modo_enrutamiento: 'CUENTA_POR_SUCURSAL',
+    cuenta_corporativa_id: 'CF-000002',
+    mapeo_sucursales: { '1': 'CF-000003' },
+    descripcion: 'Pagos inmediatos mediante códigos QR de Yape o Plin enrutados por sucursal.',
+    celular: '975 262 030',
+    titular: 'Alexander Lee',
+    qrPath: null,
+    detalles: {},
+  },
+  {
+    id: 'bank',
+    nombre: 'Transferencia / CCI',
+    codigo: 'TRANSFERENCIA',
+    tipo: 'bank',
+    es_efectivo: false,
+    requiere_referencia: true,
+    comision_porcentaje: 0,
+    disponible_en_pos: true,
+    disponible_en_tesoreria: true,
+    activo: true,
+    modo_enrutamiento: 'CUENTA_CORPORATIVA',
+    cuenta_corporativa_id: 'CF-000002',
+    mapeo_sucursales: {},
+    descripcion: 'Transferencias bancarias directas e interbancarias abonadas a cuenta corporativa.',
+    banco: 'BCP',
+    cuenta: '194-1234567890-1-23',
+    cci: '002-194123456789012396',
+    titular: 'ERSOFT S.A.C.',
+    detalles: {},
+  },
+  {
+    id: 'pos',
+    nombre: 'POS',
+    codigo: 'TARJETA_POS',
+    tipo: 'pos',
+    es_efectivo: false,
+    requiere_referencia: false,
+    comision_porcentaje: 3.5,
+    disponible_en_pos: true,
+    disponible_en_tesoreria: true,
+    activo: true,
+    modo_enrutamiento: 'CUENTA_CORPORATIVA',
+    cuenta_corporativa_id: 'CF-000002',
+    mapeo_sucursales: {},
+    descripcion: 'Terminales de pago para tarjetas de débito o crédito.',
+    proveedor: 'Izipay / Niubiz',
+    comision: '3.5',
+    detalles: {},
+  },
+];
+
+const inferTipoFromCodigo = (codigo, rawTipo, esEfectivo) => {
+  if (esEfectivo || codigo === 'EFECTIVO') return 'cash';
+  if (['YAPE', 'PLIN'].includes(codigo)) return 'digital';
+  if (['TRANSFERENCIA', 'DEPOSITO'].includes(codigo)) return 'bank';
+  if (codigo === 'TARJETA_POS') return 'pos';
+  return ['cash', 'digital', 'bank', 'pos'].includes(rawTipo) ? rawTipo : 'bank';
+};
+
+const inferCodigoFromLegacy = (raw) => {
+  if (raw?.codigo) return String(raw.codigo).trim().toUpperCase();
+  if (raw?.id === 'cash' || raw?.tipo === 'cash') return 'EFECTIVO';
+  if (raw?.id === 'digital' || raw?.tipo === 'digital') return 'YAPE';
+  if (raw?.id === 'bank' || raw?.tipo === 'bank') return 'TRANSFERENCIA';
+  if (raw?.id === 'pos' || raw?.tipo === 'pos') return 'TARJETA_POS';
+  return 'OTRO';
+};
+
+/**
+ * Normaliza y migra un método de pago (nuevo o legado en localStorage) al esquema v1.1.0.
+ */
+export const normalizeMetodoPago = (raw = {}) => {
+  const seedMatch = DEFAULT_METODOS_PAGO.find((d) => String(d.id) === String(raw.id));
+  const codigo = inferCodigoFromLegacy(raw);
+  const esEfectivo =
+    raw.modo_enrutamiento === 'CAJA_TURNO_ACTIVA' ||
+    Boolean(raw.es_efectivo ?? (codigo === 'EFECTIVO'));
+
+  const modoRaw = esEfectivo
+    ? 'CAJA_TURNO_ACTIVA'
+    : MODOS_ENRUTAMIENTO_PAGO.includes(raw.modo_enrutamiento)
+      ? raw.modo_enrutamiento
+      : seedMatch?.modo_enrutamiento || 'CUENTA_CORPORATIVA';
+
+  const comisionNum = Number.isFinite(Number(raw.comision_porcentaje))
+    ? round2(Math.max(0, Number(raw.comision_porcentaje)))
+    : Number.isFinite(Number(raw.comision))
+      ? round2(Math.max(0, Number(raw.comision)))
+      : seedMatch?.comision_porcentaje || 0;
+
+  const rawMap = raw.mapeo_sucursales ?? seedMatch?.mapeo_sucursales ?? {};
+  const cleanMap = {};
+  if (!esEfectivo && rawMap && typeof rawMap === 'object') {
+    Object.entries(rawMap).forEach(([sucId, cuentaId]) => {
+      if (cuentaId) cleanMap[String(sucId)] = String(cuentaId);
+    });
+  }
+
+  const corpId = esEfectivo
+    ? null
+    : raw.cuenta_corporativa_id !== undefined
+      ? (raw.cuenta_corporativa_id || null)
+      : (seedMatch?.cuenta_corporativa_id ?? null);
+
+  const tipo = inferTipoFromCodigo(codigo, raw.tipo || seedMatch?.tipo, esEfectivo);
+
+  return {
+    ...(seedMatch || {}),
+    ...raw,
+    id: String(raw.id || `mp-${Date.now()}`),
+    nombre: String(raw.nombre || seedMatch?.nombre || 'Método de Pago').trim(),
+    codigo,
+    tipo,
+    es_efectivo: esEfectivo,
+    requiere_referencia: esEfectivo
+      ? false
+      : Boolean(raw.requiere_referencia ?? seedMatch?.requiere_referencia ?? false),
+    comision_porcentaje: comisionNum,
+    comision: String(comisionNum),
+    disponible_en_pos: raw.disponible_en_pos !== undefined ? Boolean(raw.disponible_en_pos) : true,
+    disponible_en_tesoreria:
+      raw.disponible_en_tesoreria !== undefined ? Boolean(raw.disponible_en_tesoreria) : true,
+    activo: raw.activo !== undefined ? Boolean(raw.activo) : true,
+    modo_enrutamiento: modoRaw,
+    cuenta_corporativa_id: corpId ? String(corpId) : null,
+    mapeo_sucursales: cleanMap,
+  };
+};
+
+export const normalizeMetodosPagoList = (list) => {
+  if (!Array.isArray(list) || list.length === 0) {
+    return DEFAULT_METODOS_PAGO.map((m) => normalizeMetodoPago(m));
+  }
+  return list.map((m) => normalizeMetodoPago(m));
+};
+
+/**
+ * Resuelve de manera pura la cuenta financiera exacta a impactar para un método de pago y sede:
+ * - Retorna `null` si el método está inactivo o es `CAJA_TURNO_ACTIVA` / `es_efectivo`
+ *   (el efectivo ingresa primero a la sesión de caja y se consolida al cerrar turno).
+ * - Si es `CUENTA_CORPORATIVA`, retorna la cuenta activa corporativa indicada en `cuenta_corporativa_id`.
+ * - Si es `CUENTA_POR_SUCURSAL`, retorna la cuenta activa asignada en `mapeo_sucursales[sucursalId]`
+ *   (de esa sede o corporativa) y, si la sede no tiene cuenta asignada o está inactiva, aplica
+ *   fallback a `cuenta_corporativa_id` si es corporativa y está activa.
+ */
+export const resolveAccountForPaymentMethod = (
+  metodoPago,
+  sucursalId,
+  cuentasFinancieras = [],
+) => {
+  if (!metodoPago || metodoPago.activo === false) return null;
+  if (metodoPago.es_efectivo || metodoPago.modo_enrutamiento === 'CAJA_TURNO_ACTIVA') {
+    return null;
+  }
+
+  const activas = (Array.isArray(cuentasFinancieras) ? cuentasFinancieras : []).filter(
+    (c) => Boolean(c) && c.activa !== false,
+  );
+  if (activas.length === 0) return null;
+
+  const findActive = (id) =>
+    id ? activas.find((c) => String(c.id) === String(id)) || null : null;
+
+  if (metodoPago.modo_enrutamiento === 'CUENTA_CORPORATIVA') {
+    const corp = findActive(metodoPago.cuenta_corporativa_id);
+    return corp && corp.es_corporativa ? corp : null;
+  }
+
+  if (metodoPago.modo_enrutamiento === 'CUENTA_POR_SUCURSAL') {
+    const branchKey =
+      sucursalId !== undefined && sucursalId !== null && sucursalId !== ''
+        ? String(sucursalId)
+        : '';
+    const mappedId = branchKey ? metodoPago.mapeo_sucursales?.[branchKey] : null;
+    const mappedAccount = findActive(mappedId);
+    if (
+      mappedAccount &&
+      (mappedAccount.es_corporativa || sameBranch(mappedAccount.sucursal_id, branchKey))
+    ) {
+      return mappedAccount;
+    }
+    const fallbackCorp = findActive(metodoPago.cuenta_corporativa_id);
+    return fallbackCorp && fallbackCorp.es_corporativa ? fallbackCorp : null;
+  }
+
+  return null;
+};

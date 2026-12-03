@@ -1,9 +1,36 @@
 /* eslint-disable react-refresh/only-export-components */
 import React, { createContext, useContext, useState } from 'react';
+import {
+  DEFAULT_METODOS_PAGO,
+  normalizeMetodoPago,
+  normalizeMetodosPagoList,
+  resolveAccountForPaymentMethod,
+} from '../utils/treasuryLedger';
+
+export { resolveAccountForPaymentMethod };
 
 const EmpresaContext = createContext();
 
 export const useEmpresa = () => useContext(EmpresaContext);
+
+const METODOS_PAGO_KEY = 'ersoft_metodos_pago';
+
+const loadMetodosPago = () => {
+  try {
+    const raw = localStorage.getItem(METODOS_PAGO_KEY);
+    if (!raw) {
+      const seeded = normalizeMetodosPagoList(DEFAULT_METODOS_PAGO);
+      localStorage.setItem(METODOS_PAGO_KEY, JSON.stringify(seeded));
+      return seeded;
+    }
+    const parsed = JSON.parse(raw);
+    const normalized = normalizeMetodosPagoList(parsed);
+    localStorage.setItem(METODOS_PAGO_KEY, JSON.stringify(normalized));
+    return normalized;
+  } catch {
+    return normalizeMetodosPagoList(DEFAULT_METODOS_PAGO);
+  }
+};
 
 const DEFAULT_EMPRESA = {
   // Datos generales
@@ -42,14 +69,65 @@ export const EmpresaProvider = ({ children }) => {
     return saved ? { ...DEFAULT_EMPRESA, ...JSON.parse(saved) } : DEFAULT_EMPRESA;
   });
 
+  const [metodosPago, setMetodosPago] = useState(() => loadMetodosPago());
+
   const updateEmpresa = (newData) => {
     const updated = { ...empresa, ...newData };
     localStorage.setItem('ersoft_empresa', JSON.stringify(updated));
     setEmpresa(updated);
   };
 
+  const saveMetodosPago = (nextList) => {
+    const normalized = normalizeMetodosPagoList(nextList);
+    localStorage.setItem(METODOS_PAGO_KEY, JSON.stringify(normalized));
+    setMetodosPago(normalized);
+    return normalized;
+  };
+
+  const upsertMetodoPago = (metodoData) => {
+    const normalizedItem = normalizeMetodoPago(metodoData);
+    const exists = metodosPago.some((m) => String(m.id) === String(normalizedItem.id));
+    const next = exists
+      ? metodosPago.map((m) => (String(m.id) === String(normalizedItem.id) ? normalizedItem : m))
+      : [...metodosPago, normalizedItem];
+    saveMetodosPago(next);
+    return normalizedItem;
+  };
+
+  const toggleMetodoPagoActivo = (id) => {
+    const next = metodosPago.map((m) =>
+      String(m.id) === String(id) ? { ...m, activo: !m.activo } : m,
+    );
+    saveMetodosPago(next);
+    return next.find((m) => String(m.id) === String(id)) || null;
+  };
+
+  const deleteMetodoPago = (id) => {
+    if (String(id) === 'cash') {
+      throw new Error('El método Efectivo base no puede eliminarse porque sostiene el arqueo de caja.');
+    }
+    const next = metodosPago.filter((m) => String(m.id) !== String(id));
+    saveMetodosPago(next);
+  };
+
+  const refreshMetodosPago = () => {
+    setMetodosPago(loadMetodosPago());
+  };
+
   return (
-    <EmpresaContext.Provider value={{ empresa, updateEmpresa }}>
+    <EmpresaContext.Provider
+      value={{
+        empresa,
+        updateEmpresa,
+        metodosPago,
+        saveMetodosPago,
+        upsertMetodoPago,
+        toggleMetodoPagoActivo,
+        deleteMetodoPago,
+        refreshMetodosPago,
+        resolveAccountForPaymentMethod,
+      }}
+    >
       {children}
     </EmpresaContext.Provider>
   );

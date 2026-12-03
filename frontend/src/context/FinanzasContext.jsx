@@ -8,7 +8,7 @@ import { todayLima } from '../utils/businessData';
 import {
   STORAGE_KEYS, buildSeedLedger, createAccount, updateAccount, applyMovement, applyTransfer,
   toggleConciliacion, calcularLiquidez, totalesPendientes, cuentaAtiendeSucursal,
-  calcularEfectivoDepositable, round2,
+  calcularEfectivoDepositable, normalizeMetodosPagoList, round2,
 } from '../utils/treasuryLedger';
 
 const FinanzasContext = createContext();
@@ -502,9 +502,23 @@ export const FinanzasProvider = ({ children }) => {
     }
   };
 
+  const isCuentaVinculadaMetodoTesoreria = (cuentaId, sucursalId) => {
+    if (!cuentaId) return false;
+    const metodos = normalizeMetodosPagoList(load('ersoft_metodos_pago', null));
+    return metodos.some((m) => {
+      if (!m.activo || !m.disponible_en_tesoreria || m.es_efectivo) return false;
+      if (String(m.cuenta_corporativa_id) === String(cuentaId)) return true;
+      const mapped = sucursalId != null ? m.mapeo_sucursales?.[String(sucursalId)] : null;
+      return mapped ? String(mapped) === String(cuentaId) : false;
+    });
+  };
+
   /** Cuentas activas que pueden atender un documento de la sucursal (y moneda) indicadas. */
   const getCuentasDisponibles = (sucursalId, moneda = 'PEN') => ledger.cuentas
-    .filter((c) => c.moneda === moneda && cuentaAtiendeSucursal(c, sucursalId, isGlobalScope));
+    .filter((c) => c.moneda === moneda && Boolean(c.activa) && (
+      cuentaAtiendeSucursal(c, sucursalId, isGlobalScope)
+      || (c.es_corporativa && isCuentaVinculadaMetodoTesoreria(c.id, sucursalId))
+    ));
 
   const crearCuentaFinanciera = (data) => {
     if (!can('cuentas_financieras', 'CREAR')) throw new Error('No tienes permiso para crear cuentas financieras.');
@@ -558,6 +572,66 @@ export const FinanzasProvider = ({ children }) => {
       tipoAccion: 'CREAR',
       sucursalId: result.movimiento.sucursal_id ?? '1',
       descripcion: `Movimiento de tesorería ${result.movimiento.tipo} por ${result.movimiento.monto.toFixed(2)} en ${cuenta.nombre} (${result.movimiento.origen_modulo} ${result.movimiento.referencia_documento}). Saldo: ${result.movimiento.saldo_anterior.toFixed(2)} → ${result.movimiento.saldo_posterior.toFixed(2)}`,
+      datosNuevos: result.movimiento,
+    });
+    return result.movimiento;
+  };
+
+  /**
+   * Registra automáticamente el ingreso de una venta POS (contado o adelanto inicial de crédito)
+   * cuando el método de pago enruta a una cuenta corporativa o de sucursal (`origen_modulo: 'VENTA'`).
+   * Si es efectivo (`CAJA_TURNO_ACTIVA`), no toca tesorería aquí para evitar duplicar el arqueo de caja.
+   */
+  const registrarCobroVentaPOS = ({
+    cuenta_id,
+    monto,
+    referencia_documento,
+    sucursal_id,
+    concepto,
+  }) => {
+    if (!can('ventas_caja', 'CREAR')) {
+      throw new Error('No tienes permiso para registrar cobros de venta.');
+    }
+    const importe = round2(monto);
+    if (!Number.isFinite(importe) || importe <= 0 || !cuenta_id) return null;
+
+    const current = loadLedger();
+    const cuenta = current.cuentas.find((c) => String(c.id) === String(cuenta_id));
+    if (!cuenta || !cuenta.activa || cuenta.moneda !== 'PEN') return null;
+    if (!cuenta.es_corporativa && String(cuenta.sucursal_id) !== String(sucursal_id)) {
+      return null;
+    }
+
+    if (
+      referencia_documento &&
+      current.movimientos.some(
+        (m) =>
+          m.origen_modulo === 'VENTA' &&
+          String(m.referencia_documento) === String(referencia_documento) &&
+          String(m.cuenta_id) === String(cuenta.id),
+      )
+    ) {
+      return null;
+    }
+
+    const result = applyMovement(
+      current,
+      {
+        cuenta_id: cuenta.id,
+        tipo: 'INGRESO',
+        monto: importe,
+        origen_modulo: 'VENTA',
+        referencia_documento: String(referencia_documento || ''),
+        concepto: concepto || `Cobro POS ${referencia_documento}`,
+        sucursal_id: String(sucursal_id || '1'),
+      },
+      ledgerCtx(),
+    );
+    commitLedger(result.state);
+    auditTesoreria({
+      tipoAccion: 'CREAR',
+      sucursalId: String(sucursal_id || '1'),
+      descripcion: `Ingreso automático POS ${referencia_documento} por ${result.movimiento.monto.toFixed(2)} ${cuenta.moneda} en ${cuenta.nombre}. Saldo: ${result.movimiento.saldo_anterior.toFixed(2)} → ${result.movimiento.saldo_posterior.toFixed(2)}`,
       datosNuevos: result.movimiento,
     });
     return result.movimiento;
@@ -834,7 +908,11 @@ export const FinanzasProvider = ({ children }) => {
     const ledgerActual = loadLedger();
     const cuentaFin = ledgerActual.cuentas.find((c) => String(c.id) === String(cuentaFinancieraId));
     if (!cuentaFin) throw new Error('Selecciona la cuenta financiera del movimiento.');
-    if (!cuentaAtiendeSucursal(cuentaFin, current.sucursal_id, isGlobalScope)) throw new Error('La cuenta financiera no corresponde a la sucursal del documento.');
+    const habilitadaPorMetodo = Boolean(cuentaFin.activa) && cuentaFin.es_corporativa
+      && isCuentaVinculadaMetodoTesoreria(cuentaFin.id, current.sucursal_id);
+    if (!cuentaAtiendeSucursal(cuentaFin, current.sucursal_id, isGlobalScope) && !habilitadaPorMetodo) {
+      throw new Error('La cuenta financiera no corresponde a la sucursal del documento.');
+    }
     if (cuentaFin.moneda !== (current.moneda || 'PEN')) throw new Error('La cuenta financiera debe tener la misma moneda del documento.');
     // Se valida el saldo ANTES de modificar la cuenta por cobrar/pagar (atomicidad).
     const ledgerResultado = applyMovement(ledgerActual, {
@@ -1045,7 +1123,11 @@ export const FinanzasProvider = ({ children }) => {
       if (rendicionActual?.estado !== 'PENDIENTE_APROBACION') throw new Error('La rendición ya fue resuelta.');
       const ledgerActual = loadLedger();
       cuentaOrigen = ledgerActual.cuentas.find((c) => String(c.id) === String(cuentaFinancieraId));
-      if (!cuentaOrigen || !cuentaAtiendeSucursal(cuentaOrigen, rendicionActual.sucursal_id, isGlobalScope)) throw new Error('La cuenta de desembolso no corresponde a la sucursal de la rendición.');
+      const habilitadaPorMetodo = Boolean(cuentaOrigen?.activa) && cuentaOrigen?.es_corporativa
+        && isCuentaVinculadaMetodoTesoreria(cuentaOrigen.id, rendicionActual.sucursal_id);
+      if (!cuentaOrigen || (!cuentaAtiendeSucursal(cuentaOrigen, rendicionActual.sucursal_id, isGlobalScope) && !habilitadaPorMetodo)) {
+        throw new Error('La cuenta de desembolso no corresponde a la sucursal de la rendición.');
+      }
       ledgerResultado = applyMovement(ledgerActual, {
         cuenta_id: cuentaOrigen.id, tipo: 'EGRESO', monto: rendicionActual.monto, origen_modulo: 'RENDICION',
         referencia_documento: rendicionActual.comprobante_referencia || `REND-${rendicionActual.id}`,
@@ -1218,6 +1300,7 @@ export const FinanzasProvider = ({ children }) => {
         crearCuentaFinanciera,
         actualizarCuentaFinanciera,
         registrarMovimientoTesoreria,
+        registrarCobroVentaPOS,
         registrarTransferenciaInterna,
         toggleConciliacionMovimiento,
         registrarDepositoCierreCaja,
