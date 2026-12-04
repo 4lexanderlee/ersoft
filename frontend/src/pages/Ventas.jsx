@@ -1540,13 +1540,13 @@ const StepCliente = ({
   const docPlaceholder = { DNI: '8 dígitos', CE: '9 dígitos', RUC: '11 dígitos', '-': 'Clientes Varios (-)' };
 
   const billingMode = normalizeBillingMode(empresa.modo_facturacion);
-  const isRusRucEmpresa = empresa?.tipoDocumento === 'RUS' || empresa?.tipoDocumento === 'RUC';
+  const isRusRucEmpresa = empresa?.tipoDocumento === 'RUC';
   const isRucEmpresa = empresa?.tipoDocumento === 'RUC';
 
   const availableSaleTypes = SALE_TYPES.filter(type => {
     if (billingMode === 'INTERNO_PRE_FORMALIZACION') return ['Ticket', 'Cotizar'].includes(type);
     if (type === 'Cotizar') return true;
-    if (type === 'Ticket') return ['DNI', 'CE', 'RUS', 'RUC', '-'].includes(docType);
+    if (type === 'Ticket') return ['DNI', 'CE', 'RUC', '-'].includes(docType);
     if (type === 'Boleta') return isRusRucEmpresa;
     if (type === 'Factura') return isRucEmpresa;
     return true;

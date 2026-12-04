@@ -36,7 +36,7 @@ const DEFAULT_EMPRESA = {
   // Datos generales
   razonSocial: 'ERSOFT S.A.C.',
   nombreComercial: 'ER-Soft',
-  tipoDocumento: 'RUC',          // 'DNI' | 'RUS' | 'RUC'
+  tipoDocumento: 'RUC',          // 'DNI' | 'RUC'
   ruc: '20123456789',            // número de documento (se mantiene como 'ruc' para compatibilidad)
   logoPath: null,                // base64 del logo PNG de la empresa
   // Ubicación
@@ -66,7 +66,12 @@ const DEFAULT_EMPRESA = {
 export const EmpresaProvider = ({ children }) => {
   const [empresa, setEmpresa] = useState(() => {
     const saved = localStorage.getItem('ersoft_empresa');
-    return saved ? { ...DEFAULT_EMPRESA, ...JSON.parse(saved) } : DEFAULT_EMPRESA;
+    if (!saved) return DEFAULT_EMPRESA;
+    const parsed = JSON.parse(saved);
+    if (parsed.tipoDocumento === 'RUS') {
+      parsed.tipoDocumento = 'RUC';
+    }
+    return { ...DEFAULT_EMPRESA, ...parsed };
   });
 
   const [metodosPago, setMetodosPago] = useState(() => loadMetodosPago());

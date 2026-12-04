@@ -18,7 +18,7 @@ import { logAuditAction } from '../../data/simulatedAudit';
 /* ─────────────────────────────────────────────────────────
    CONSTANTS & NORMALIZER (Nubefact API JSON V1)
    ───────────────────────────────────────────────────────── */
-const DOC_LENGTHS = { DNI: 8, RUS: 11, RUC: 11 };
+const DOC_LENGTHS = { DNI: 8, RUC: 11 };
 
 const BILLING_MODES = [
   { value: 'INTERNO_PRE_FORMALIZACION', label: 'INTERNO_PRE_FORMALIZACION · Nota de Venta (NV01)' },
@@ -220,7 +220,6 @@ const Field = ({
 const DocField = ({ form, editing, onChange, errors, ds }) => {
   const DOC_OPTIONS = [
     { value: 'DNI', label: 'DNI – Persona Natural' },
-    { value: 'RUS', label: 'RUS – Régimen Único Simplificado' },
     { value: 'RUC', label: 'RUC – Registro Único de Contribuyentes' },
   ];
 
@@ -264,7 +263,6 @@ const DocField = ({ form, editing, onChange, errors, ds }) => {
                 }}
                 placeholder={
                   form.tipoDocumento === 'DNI' ? '8 dígitos'
-                    : form.tipoDocumento === 'RUS' ? '11 dígitos'
                     : form.tipoDocumento === 'RUC' ? '11 dígitos'
                     : 'Número de documento'
                 }

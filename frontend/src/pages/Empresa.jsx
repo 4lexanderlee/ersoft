@@ -42,7 +42,7 @@ export const EmpresaLayout = () => {
 /* ─────────────────────────────────────────────────────────
    VALIDATORS
 ───────────────────────────────────────────────────────── */
-const DOC_LENGTHS = { DNI: 8, RUS: 11, RUC: 11 };
+const DOC_LENGTHS = { DNI: 8, RUC: 11 };
 
 const validators = {
   razonSocial:       v => (!v || v.trim().length < 3)   ? 'La razón social debe tener al menos 3 caracteres.' : '',
@@ -187,7 +187,6 @@ const DocField = ({ form, editing, onChange, errors, theme }) => {
 
   const DOC_OPTIONS = [
     { value: 'DNI', label: 'DNI – Persona Natural' },
-    { value: 'RUS', label: 'RUS – Régimen Único Simplificado' },
     { value: 'RUC', label: 'RUC – Registro Único de Contribuyentes' },
   ];
 
@@ -230,7 +229,6 @@ const DocField = ({ form, editing, onChange, errors, theme }) => {
               }}
               placeholder={
                 form.tipoDocumento === 'DNI' ? '8 dígitos'
-                  : form.tipoDocumento === 'RUS' ? '11 dígitos'
                   : form.tipoDocumento === 'RUC' ? '11 dígitos'
                   : 'Número de documento'
               }
