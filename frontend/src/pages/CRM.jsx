@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { useCRM } from '../context/CRMContext';
+import { useInventario } from '../context/InventarioContext';
 import { useAuth } from '../context/AuthContext';
 import { usePermission } from '../hooks/usePermission';
 import { useDS } from '../hooks/useDS';
 import { getBranches, inBranch, money, pendingContacts, todayLima } from '../utils/businessData';
+import { resolveCrmPosTargetRoute } from '../utils/saleRules';
 import PageHeader from '../components/ui/PageHeader';
 import RefreshButton from '../components/ui/RefreshButton';
 import Card from '../components/ui/Card';
@@ -24,6 +26,7 @@ function CRMContent() {
   const navigate = useNavigate();
   const { can, isGlobalScope, effectiveSucursalId } = usePermission();
   const { oportunidades, seguimientos, moverEtapaOportunidad, prepararEnvioAPOS, deleteOportunidad, refreshCRM } = useCRM();
+  const { productos, servicios } = useInventario();
   const [view, setView] = useState('board');
   const [tab, setTab] = useState(0);
   const [branch, setBranch] = useState('TODOS');
@@ -55,8 +58,9 @@ function CRMContent() {
   const sendPOS = lead => {
     if (!can('ventas_caja', 'CREAR') || !inBranch(lead, branchId)) return;
     if (!lead.items_cotizados?.length) return setError('Esta oportunidad no tiene ítems cotizados. Añade productos o servicios al crear el pedido para enviarlo a POS.');
-    prepararEnvioAPOS(lead.id);
-    navigate('/ventas');
+    const preloadPayload = prepararEnvioAPOS(lead.id);
+    const targetRoute = resolveCrmPosTargetRoute(preloadPayload, { productos, servicios });
+    navigate(targetRoute, { state: { posPreload: preloadPayload } });
   };
   return <div className={`flex flex-col min-h-full -m-6 ${ds.pageBg} ${ds.text}`}>
     <PageHeader

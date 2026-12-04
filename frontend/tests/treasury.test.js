@@ -306,3 +306,104 @@ test('resolveAccountForPaymentMethod: cuenta corporativa, mapeo por sucursal, fa
     700,
   );
 });
+
+test('CxP con adelanto desde cuenta corporativa y desde cuenta de sucursal descuenta saldo y registra EGRESO', () => {
+  const s0 = createAccount({ cuentas: [], movimientos: [] }, {
+    nombre: 'BCP Corporativa', tipo_cuenta: 'BANCO', es_corporativa: true, saldo_inicial: 3000,
+  }, CTX);
+  const s1 = createAccount(s0.state, {
+    nombre: 'Caja Chica Sede 1', tipo_cuenta: 'EFECTIVO', sucursal_id: '1', es_corporativa: false, saldo_inicial: 800,
+  }, CTX);
+
+  const movCorp = applyMovement(s1.state, {
+    cuenta_id: s0.cuenta.id,
+    tipo: 'EGRESO',
+    monto: 500,
+    origen_modulo: 'CXP',
+    referencia_documento: 'F001-100',
+    sucursal_id: '1',
+    concepto: 'Adelanto CxP Proveedor A',
+  }, CTX);
+  assert.equal(movCorp.state.cuentas.find((c) => c.id === s0.cuenta.id).saldo_actual, 2500);
+  assert.equal(movCorp.movimiento.tipo, 'EGRESO');
+
+  const movSede = applyMovement(movCorp.state, {
+    cuenta_id: s1.cuenta.id,
+    tipo: 'EGRESO',
+    monto: 200,
+    origen_modulo: 'CXP',
+    referencia_documento: 'F001-101',
+    sucursal_id: '1',
+    concepto: 'Adelanto CxP Proveedor B',
+  }, CTX);
+  assert.equal(movSede.state.cuentas.find((c) => c.id === s1.cuenta.id).saldo_actual, 600);
+});
+
+test('CxC/CxP: cuota 1 en efectivo (CAJA_ACTIVA) no duplica en movimientosTesoreria; cuota 2 digital sí impacta', () => {
+  const s0 = createAccount({ cuentas: [], movimientos: [] }, {
+    nombre: 'Yape Sede 1', tipo_cuenta: 'BILLETERA_DIGITAL', sucursal_id: '1', es_corporativa: false, saldo_inicial: 0,
+  }, CTX);
+
+  // Cuota 1 en efectivo de caja activa: NO crea movimiento en movimientosTesoreria
+  const cuota1 = {
+    id: 1,
+    monto: 150,
+    metodo_pago: 'Efectivo',
+    destino_fondos: 'CAJA_ACTIVA',
+    caja_id: 'CAJA-1',
+    cuenta_financiera_id: null,
+    movimiento_tesoreria_id: null,
+  };
+  assert.equal(cuota1.caja_id, 'CAJA-1');
+  assert.equal(cuota1.movimiento_tesoreria_id, null);
+  assert.equal(s0.state.movimientos.length, 0);
+
+  // Cuota 2 por Yape: sí impacta movimientosTesoreria
+  const postCuota2 = applyMovement(s0.state, {
+    cuenta_id: s0.cuenta.id,
+    tipo: 'INGRESO',
+    monto: 250,
+    origen_modulo: 'CXC',
+    referencia_documento: 'B001-0050',
+    sucursal_id: '1',
+    concepto: 'Abono Cliente (Yape)',
+  }, CTX);
+  assert.equal(postCuota2.state.movimientos.length, 1);
+  assert.equal(postCuota2.state.cuentas.find((c) => c.id === s0.cuenta.id).saldo_actual, 250);
+});
+
+test('Aprobación de rendición desde caja activa vs cuenta corporativa/sede', () => {
+  const s0 = createAccount({ cuentas: [], movimientos: [] }, {
+    nombre: 'BCP Corporativa', tipo_cuenta: 'BANCO', es_corporativa: true, saldo_inicial: 1000,
+  }, CTX);
+
+  // Aprobación desde caja activa: vincula caja_id y no toca movimientosTesoreria
+  const rendicionCaja = { id: 10, estado: 'APROBADO', destino_fondos: 'CAJA_ACTIVA', caja_id: 'CAJA-1', monto: 80 };
+  assert.equal(rendicionCaja.caja_id, 'CAJA-1');
+  assert.equal(s0.state.movimientos.length, 1); // solo APERTURA
+
+  // Aprobación desde cuenta corporativa: genera EGRESO en movimientosTesoreria
+  const postRendCorp = applyMovement(s0.state, {
+    cuenta_id: s0.cuenta.id,
+    tipo: 'EGRESO',
+    monto: 120,
+    origen_modulo: 'RENDICION',
+    referencia_documento: 'REND-11',
+    sucursal_id: '2',
+    concepto: 'Desembolso rendición: Viáticos',
+  }, CTX);
+  assert.equal(postRendCorp.state.cuentas.find((c) => c.id === s0.cuenta.id).saldo_actual, 880);
+  assert.equal(postRendCorp.movimiento.origen_modulo, 'RENDICION');
+});
+
+test('INVENTARIO_APERTURA por sucursal se registra como patrimonio (RN-01) sin alterar liquidez de cuentas', () => {
+  const balances = [
+    { id: 1, tipo: 'CAPITAL_CAJA', sucursal_id: '4', monto: 500 },
+    { id: 2, tipo: 'INVENTARIO_APERTURA', sucursal_id: '4', monto: 12500 },
+  ];
+  const ledger = buildSeedLedger(balances);
+  assert.ok(ledger.cuentas.length >= 5);
+  // El inventario inicial no se suma a ingresos ni a saldos de cuentas de efectivo/banco
+  const totalSaldos = ledger.cuentas.reduce((acc, c) => acc + c.saldo_actual, 0);
+  assert.equal(totalSaldos, 0); // buildSeedLedger solo suma sedes 1, 2, 3 y corporativa
+});

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import {
   canUseCashSession,
   findCashSession,
-  findOpenBranchCashSessions,
   getBranchCashLimit,
   canOpenCashSession,
 } from '../src/utils/cashSession.js';

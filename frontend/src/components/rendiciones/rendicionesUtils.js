@@ -141,7 +141,7 @@ export const sugerirCuentaPorMetodo = (metodo, cuentas) => {
 
 /** Texto de opción para selectores de cuenta financiera. */
 export const cuentaOptionLabel = (cuenta) =>
-  `${cuenta.nombre} · ${TIPO_CUENTA_LABEL[cuenta.tipo_cuenta]} · ${formatMoneda(cuenta.saldo_actual, cuenta.moneda)}`;
+  `${cuenta.nombre} [${cuenta.es_corporativa ? 'Corporativa' : 'Sucursal'}] · ${TIPO_CUENTA_LABEL[cuenta.tipo_cuenta]} · ${formatMoneda(cuenta.saldo_actual, cuenta.moneda)}`;
 
 export const formatFechaHora = (iso) => {
   const d = new Date(iso);

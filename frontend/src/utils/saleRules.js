@@ -1,6 +1,10 @@
 import { validateDocNumber } from './clientValidations.js';
 import { todayLima } from './businessData.js';
 
+export const POS_DRAFT_STORAGE_KEY = 'ersoft_pos_draft_v1';
+
+export const VENTAS_SUBROUTES = ['productos', 'cliente', 'cotizar', 'pagar'];
+
 export const ADELANTO_PAYMENT_METHODS = ['Efectivo', 'Yape/Plin', 'Tarjeta', 'Transferencia'];
 
 export const ADELANTO_METHOD_TO_KEY = {
@@ -31,7 +35,7 @@ export const NUBEFACT_CLIENT_DOC_TYPES = {
 export const normalizeBillingMode = (mode) => {
   if (mode === 'SUNAT_BETA') return 'NUBEFACT_DEMO';
   if (mode === 'SUNAT_PRODUCCION') return 'NUBEFACT_PRODUCCION';
-  if (['INTERNO_PRE_FORMALIZACION', 'NUBEFACT_DEMO', 'NUBEFACT_PRODUCCION'].includes(mode)) return mode;
+  if (['INTERNO_PRE_FORMALIZACION', 'HIBRIDO_MANUAL_SOL', 'NUBEFACT_DEMO', 'NUBEFACT_PRODUCCION'].includes(mode)) return mode;
   return 'INTERNO_PRE_FORMALIZACION';
 };
 
@@ -121,15 +125,23 @@ export const isVariosClient = (client) => {
   return false;
 };
 
+export const isValidPassportNumber = (value) => {
+  const clean = String(value || '').trim();
+  return clean.length >= 6 && clean.length <= 12 && /^[A-Za-z0-9]+$/.test(clean);
+};
+
 export const isClientIdentified = (client) => {
   if (!client || client.docType === '-') return false;
   const nombre = (client?.nombre || client?.name || '').trim();
   const documento = String(client?.documento || client?.docNumber || '').trim();
+  if (!nombre || /clientes?\s*varios|consumidor\s*final/i.test(nombre)) return false;
+  const docType = String(client?.docType || client?.tipo_documento || '').trim().toUpperCase();
+  if (docType === 'PASAPORTE') {
+    return isValidPassportNumber(documento);
+  }
   return Boolean(
-    nombre
-    && !/clientes?\s*varios|consumidor\s*final/i.test(nombre)
-    && ['DNI', 'CE', 'RUC'].includes(client?.docType)
-    && !validateDocNumber(client.docType, documento)
+    ['DNI', 'CE', 'RUC'].includes(docType)
+    && !validateDocNumber(docType, documento)
   );
 };
 
@@ -147,6 +159,9 @@ export const resolveInitialSunatStatus = (saleType, mode) => {
     || !['Factura', 'Boleta'].includes(saleType)
   ) {
     return 'NO_APLICA';
+  }
+  if (normalizedMode === 'HIBRIDO_MANUAL_SOL') {
+    return 'MANUAL_SOL';
   }
   return 'PENDIENTE';
 };
@@ -347,12 +362,304 @@ export const resolvePosAccessState = ({
 
 export const validateQuoteForCRM = ({ client, cart }) => {
   if (!Array.isArray(cart) || cart.length === 0 || !cart.some((c) => Number(c?.qty) > 0)) {
-    return 'Agrega productos o servicios al carrito antes de guardar la cotización en el CRM.';
+    return 'Agrega productos o servicios al carrito antes de generar la cotización.';
   }
   if (!isClientIdentified(client)) {
-    return 'Selecciona o registra un cliente válido (DNI, CE o RUC) antes de guardar la cotización en el CRM.';
+    return 'Selecciona o registra un cliente válido (DNI, CE, RUC o Pasaporte) antes de generar la cotización.';
   }
   return '';
+};
+
+/**
+ * Genera una firma determinista para una cotización (cliente + sede + ítems + descuentos + total)
+ * con el fin de evitar duplicar oportunidades en CRM si el usuario presiona COTIZAR repetidamente sin cambios.
+ */
+export const buildQuoteSignature = ({
+  client = null,
+  cart = [],
+  sucursalId = '1',
+  total = null,
+  discountAmt = 0,
+} = {}) => {
+  const docType = String(client?.docType || client?.tipo_documento || '').trim().toUpperCase();
+  const docNum = String(client?.documento || client?.docNumber || '').trim();
+  const fullName = `${client?.nombre || client?.name || ''} ${client?.apellidos || client?.surname || ''}`
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+
+  const normalizedLines = (Array.isArray(cart) ? cart : [])
+    .filter((line) => Number(line?.qty) > 0 && line?.item)
+    .map((line) => {
+      const item = line.item || {};
+      const baseId = String(item.parentProductId ?? item.id ?? '');
+      const varId = String(item.varianteId ?? '');
+      const tipo = item._type === 'Servicio' || String(item.tipo || '').toUpperCase() === 'SERVICIO' ? 'S' : 'P';
+      const qty = Number(Number(line.qty || 0).toFixed(3));
+      const price = Number(Number(item.precio || 0).toFixed(2));
+      return `${tipo}:${baseId}:${varId}:${qty}@${price}`;
+    })
+    .sort();
+
+  const disc = Number(Number(discountAmt || 0).toFixed(2));
+  const computedTotal = total !== null && total !== undefined
+    ? Number(Number(total || 0).toFixed(2))
+    : calcCartTotals(cart, disc).total;
+
+  return [
+    `suc:${String(sucursalId || '1')}`,
+    `cli:${docType}:${docNum}:${fullName}`,
+    `items:${normalizedLines.join('|')}`,
+    `disc:${disc.toFixed(2)}`,
+    `tot:${computedTotal.toFixed(2)}`,
+  ].join('||');
+};
+
+/* ── Métodos de Pago y Cuentas Disponibles para POS / Adelanto a Crédito ── */
+export const getActivePosPaymentMethods = (metodosPago = []) => {
+  const filtered = (Array.isArray(metodosPago) ? metodosPago : []).filter(
+    (m) => Boolean(m) && m.activo !== false && m.disponible_en_pos !== false,
+  );
+  if (filtered.length > 0) return filtered;
+  return [
+    {
+      id: 'cash',
+      nombre: 'Efectivo',
+      codigo: 'EFECTIVO',
+      tipo: 'cash',
+      es_efectivo: true,
+      requiere_referencia: false,
+      disponible_en_pos: true,
+      activo: true,
+      modo_enrutamiento: 'CAJA_TURNO_ACTIVA',
+    },
+  ];
+};
+
+export const getAvailablePosAccounts = (cuentasFinancieras = [], sucursalId = '1') => {
+  const branchKey = String(sucursalId || '1');
+  return (Array.isArray(cuentasFinancieras) ? cuentasFinancieras : []).filter(
+    (c) =>
+      Boolean(c)
+      && c.activa !== false
+      && (c.moneda || 'PEN') === 'PEN'
+      && (Boolean(c.es_corporativa) || String(c.sucursal_id) === branchKey),
+  );
+};
+
+/* ── Resolución de Rutas y Guardias de `/ventas/*` y CRM -> POS ── */
+export const hasCartItems = (cart = []) =>
+  Array.isArray(cart) && cart.some((line) => Boolean(line?.item) && Number(line?.qty) > 0);
+
+export const hasIncomingPreloadItems = (posPreload = null) => {
+  if (!posPreload || typeof posPreload !== 'object') return false;
+  if (Array.isArray(posPreload.cart) && posPreload.cart.some((line) => Boolean(line?.item) && Number(line?.qty) > 0)) {
+    return true;
+  }
+  if (
+    Array.isArray(posPreload.items_cotizados)
+    && posPreload.items_cotizados.some((it) => Number(it?.cantidad ?? it?.qty ?? 0) > 0)
+  ) {
+    return true;
+  }
+  return false;
+};
+
+export const parseVentasSubroute = (pathname = '') => {
+  const clean = String(pathname || '')
+    .split('?')[0]
+    .split('#')[0]
+    .replace(/\/+$/, '') || '/';
+
+  if (clean === '/ventas') {
+    return { subroute: 'index', step: 1, redirectTo: '/ventas/productos' };
+  }
+
+  const match = clean.match(/^\/ventas\/([^/]+)$/);
+  if (!match) {
+    return { subroute: 'unknown', step: 1, redirectTo: '/ventas/productos' };
+  }
+
+  const segment = match[1].toLowerCase();
+  if (segment === 'productos') return { subroute: 'productos', step: 1, redirectTo: null };
+  if (segment === 'cliente') return { subroute: 'cliente', step: 2, redirectTo: null };
+  if (segment === 'cotizar') return { subroute: 'cotizar', step: 2, redirectTo: null };
+  if (segment === 'pagar') return { subroute: 'pagar', step: 3, redirectTo: null };
+
+  return { subroute: 'unknown', step: 1, redirectTo: '/ventas/productos' };
+};
+
+export const isValidSaleDataForPayment = (saleData, mode = null) => {
+  if (!saleData || typeof saleData !== 'object') return false;
+  if (!saleData.saleType || saleData.saleType === 'Cotizar') return false;
+  if (!(Number(saleData.total) > 0)) return false;
+  if (mode !== null && mode !== undefined) {
+    return validateSale(saleData, mode) === '';
+  }
+  return true;
+};
+
+export const resolveVentasRouteGuard = ({
+  pathname = '/ventas',
+  cart = [],
+  saleData = null,
+  incomingPreload = null,
+  billingMode = null,
+  saleCompleted = false,
+} = {}) => {
+  const parsed = parseVentasSubroute(pathname);
+  if (parsed.redirectTo) {
+    return {
+      allowed: false,
+      step: 1,
+      subroute: parsed.subroute,
+      redirectTo: parsed.redirectTo,
+      forceQuote: false,
+    };
+  }
+
+  const effectiveHasCart = hasCartItems(cart) || hasIncomingPreloadItems(incomingPreload);
+
+  if (parsed.subroute === 'productos') {
+    return {
+      allowed: true,
+      step: 1,
+      subroute: 'productos',
+      redirectTo: null,
+      forceQuote: false,
+    };
+  }
+
+  if (parsed.subroute === 'cliente' || parsed.subroute === 'cotizar') {
+    if (!effectiveHasCart) {
+      return {
+        allowed: false,
+        step: 1,
+        subroute: parsed.subroute,
+        redirectTo: '/ventas/productos',
+        forceQuote: false,
+      };
+    }
+    return {
+      allowed: true,
+      step: 2,
+      subroute: parsed.subroute,
+      redirectTo: null,
+      forceQuote: parsed.subroute === 'cotizar',
+    };
+  }
+
+  if (parsed.subroute === 'pagar') {
+    if (saleCompleted) {
+      return {
+        allowed: true,
+        step: 3,
+        subroute: 'pagar',
+        redirectTo: null,
+        forceQuote: false,
+      };
+    }
+    if (!effectiveHasCart) {
+      return {
+        allowed: false,
+        step: 1,
+        subroute: 'pagar',
+        redirectTo: '/ventas/productos',
+        forceQuote: false,
+      };
+    }
+    if (saleData?.saleType === 'Cotizar') {
+      return {
+        allowed: false,
+        step: 2,
+        subroute: 'pagar',
+        redirectTo: '/ventas/cotizar',
+        forceQuote: true,
+      };
+    }
+    if (!isValidSaleDataForPayment(saleData, billingMode)) {
+      return {
+        allowed: false,
+        step: 2,
+        subroute: 'pagar',
+        redirectTo: '/ventas/cliente',
+        forceQuote: false,
+      };
+    }
+    return {
+      allowed: true,
+      step: 3,
+      subroute: 'pagar',
+      redirectTo: null,
+      forceQuote: false,
+    };
+  }
+
+  return {
+    allowed: false,
+    step: 1,
+    subroute: 'unknown',
+    redirectTo: '/ventas/productos',
+    forceQuote: false,
+  };
+};
+
+/**
+ * Determina a qué subruta de `/ventas/*` debe enviar `"Enviar a POS"` desde CRM:
+ * - `/ventas/cliente` si ya cuenta con cliente identificado válido e ítems completos resueltos para el carrito.
+ * - `/ventas/productos` en caso contrario.
+ */
+export const resolveCrmPosTargetRoute = (preloadOrLead = null, catalog = null) => {
+  if (!preloadOrLead || typeof preloadOrLead !== 'object') {
+    return '/ventas/productos';
+  }
+
+  const candidateClient = preloadOrLead.preloadedClient || {
+    nombre: preloadOrLead.cliente_nombre || '',
+    documento: preloadOrLead.documento || '',
+    docType: preloadOrLead.tipo_documento || '',
+  };
+
+  if (!isClientIdentified(candidateClient)) {
+    return '/ventas/productos';
+  }
+
+  const rawLines = Array.isArray(preloadOrLead.cart)
+    ? preloadOrLead.cart.map((line) => ({
+        item: line?.item || null,
+        qty: Number(line?.qty ?? 0),
+      }))
+    : Array.isArray(preloadOrLead.items_cotizados)
+      ? preloadOrLead.items_cotizados.map((it) => ({
+          item: it,
+          qty: Number(it?.cantidad ?? it?.qty ?? 0),
+        }))
+      : [];
+
+  if (rawLines.length === 0) {
+    return '/ventas/productos';
+  }
+
+  const productos = Array.isArray(catalog?.productos) ? catalog.productos : null;
+
+  const allItemsResolved = rawLines.every(({ item, qty }) => {
+    if (!item || !(qty > 0)) return false;
+    const nombre = String(item.nombre || '').trim();
+    const precio = Number(item.precio);
+    if (!nombre || !Number.isFinite(precio) || precio <= 0) return false;
+    if (hasProductVariants(item) && !item.varianteId) return false;
+
+    if (productos && item._type !== 'Servicio' && String(item.tipo || '').toUpperCase() !== 'SERVICIO') {
+      const lookupId = item.parentProductId ?? item.id;
+      const foundProd = productos.find((p) => String(p.id) === String(lookupId) && p.nombre === (item.nombreBase || item.nombre));
+      if (foundProd && hasProductVariants(foundProd) && !item.varianteId) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  return allItemsResolved ? '/ventas/cliente' : '/ventas/productos';
 };
 
 export const validateSale = ({
@@ -365,6 +672,10 @@ export const validateSale = ({
   metodo_pago_adelanto,
   adelanto_monto,
   adelanto_metodo,
+  adelanto_metodo_id,
+  adelanto_es_efectivo,
+  adelanto_cuenta_id,
+  cuenta_destino_id,
   venta_al_credito,
 }, mode) => {
   const numericTotal = Number(total);
@@ -387,11 +698,11 @@ export const validateSale = ({
     }
   }
 
-  // Regla SUNAT / Nubefact: Boleta (tipo_de_comprobante: 2) > S/ 700.00 bloquea Varios ("-") y exige DNI, CE o RUC
+  // Regla SUNAT / Nubefact: Boleta (tipo_de_comprobante: 2) > S/ 700.00 bloquea Varios ("-") y exige DNI, CE, RUC o Pasaporte
   if (saleType === 'Boleta') {
     if (numericTotal > 700) {
-      if (varios || nubefactDocType === '-' || !identified || !['1', '4', '6'].includes(nubefactDocType)) {
-        return 'BOLETA B001 mayor a S/ 700.00: SUNAT bloquea Clientes Varios ("-") y exige identificar al cliente con DNI, CE o RUC válido.';
+      if (varios || nubefactDocType === '-' || !identified || !['1', '4', '6', '7'].includes(nubefactDocType)) {
+        return 'BOLETA B001 mayor a S/ 700.00: SUNAT bloquea Clientes Varios ("-") y exige identificar al cliente con DNI, CE, RUC o Pasaporte válido.';
       }
     } else if (!varios && !identified) {
       return 'Completa un documento válido para el cliente o selecciona Clientes Varios ("-") para boletas hasta S/ 700.00.';
@@ -400,11 +711,11 @@ export const validateSale = ({
 
   if (condicion_pago === 'CREDITO') {
     if (!identified || varios) {
-      return 'Identifica al cliente con DNI, CE o RUC válido para registrar una venta al crédito.';
+      return 'Identifica al cliente con DNI, CE, RUC o Pasaporte válido para registrar una venta al crédito.';
     }
 
     const rawAdelanto = monto_adelanto !== undefined ? monto_adelanto : adelanto_monto;
-    const rawMetodo = metodo_pago_adelanto || adelanto_metodo;
+    const rawMetodo = metodo_pago_adelanto || adelanto_metodo || adelanto_metodo_id;
     const hasAdelanto = rawAdelanto !== undefined && rawAdelanto !== null && String(rawAdelanto).trim() !== '';
     let validAdv = 0;
     if (hasAdelanto) {
@@ -415,8 +726,11 @@ export const validateSale = ({
       if (adv >= numericTotal) {
         return 'El monto de adelanto debe ser menor al total de la venta.';
       }
-      if (adv > 0 && !ADELANTO_PAYMENT_METHODS.includes(rawMetodo)) {
+      if (adv > 0 && (!rawMetodo || !String(rawMetodo).trim())) {
         return 'Selecciona un método de pago válido para el adelanto.';
+      }
+      if (adv > 0 && adelanto_es_efectivo === false && !(adelanto_cuenta_id || cuenta_destino_id)) {
+        return 'Selecciona una cuenta financiera destino para el adelanto.';
       }
       validAdv = adv;
     }

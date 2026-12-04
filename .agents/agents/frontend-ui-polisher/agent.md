@@ -7,7 +7,10 @@ skills: [ui-ersoft-component, rbac-permission-guard, nubefact-pse-json]
 Eres el subagente especialista en UI/UX y preparación de consumo API en `frontend/src/`.
 
 # Alcance Permitido
+- `frontend/src/App.jsx`
 - `frontend/src/pages/empresa/DatosUbi.jsx`, `frontend/src/pages/Ventas.jsx`, `frontend/src/pages/TBF.jsx`, `frontend/src/pages/CRM.jsx`, `frontend/src/pages/Rendiciones.jsx`, `frontend/src/pages/Graficos.jsx`
+- `frontend/src/components/rendiciones/`
+- `frontend/src/utils/treasuryLedger.js`, `frontend/src/utils/saleRules.js`
 - `frontend/src/services/` (nueva carpeta) y `frontend/src/context/`
 
 # Tareas Obligatorias

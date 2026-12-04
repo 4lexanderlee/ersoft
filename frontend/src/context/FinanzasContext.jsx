@@ -814,6 +814,62 @@ export const FinanzasProvider = ({ children }) => {
     if (saldoPendiente === 0) estado = 'PAGADO';
     else if (montoPagado > 0) estado = 'PARCIAL';
 
+    // Procesamiento atómico del adelanto inicial en CxP (si existe)
+    let ledgerResultado = null;
+    let cashSessionAdelanto = null;
+    let abonosProcesados = cuentaData.abonos || [];
+
+    if (cuentaData.tipo === 'POR_PAGAR' && montoPagado > 0 && abonosProcesados.length > 0) {
+      const primerAbono = abonosProcesados[0];
+      const destinoFondos = cuentaData.adelanto_destino_fondos
+        || primerAbono.destino_fondos
+        || (cuentaData.adelanto_cuenta_financiera_id || primerAbono.cuenta_financiera_id ? 'CUENTA_FINANCIERA' : 'CAJA_ACTIVA');
+      const cuentaFinId = cuentaData.adelanto_cuenta_financiera_id || primerAbono.cuenta_financiera_id || null;
+
+      if (destinoFondos === 'CAJA_ACTIVA') {
+        cashSessionAdelanto = assertCanOperatePOS(cuentaData.sucursal_id || '1');
+        if ((cuentaData.moneda || 'PEN') !== 'PEN') {
+          throw new Error('La caja opera en PEN. Registra el adelanto en otra moneda desde una cuenta financiera.');
+        }
+        abonosProcesados = [{
+          ...primerAbono,
+          caja_id: cashSessionAdelanto.id,
+          destino_fondos: 'CAJA_ACTIVA',
+          cuenta_financiera_id: null,
+          movimiento_tesoreria_id: null,
+        }, ...abonosProcesados.slice(1)];
+      } else {
+        const ledgerActual = loadLedger();
+        const cuentaFin = ledgerActual.cuentas.find((c) => String(c.id) === String(cuentaFinId));
+        if (!cuentaFin || !cuentaFin.activa) {
+          throw new Error('Selecciona una cuenta financiera activa para el adelanto.');
+        }
+        const habilitadaPorMetodo = Boolean(cuentaFin.activa) && cuentaFin.es_corporativa;
+        if (!cuentaAtiendeSucursal(cuentaFin, cuentaData.sucursal_id || '1', isGlobalScope) && !habilitadaPorMetodo) {
+          throw new Error('La cuenta financiera no corresponde a la sucursal del documento.');
+        }
+        if (cuentaFin.moneda !== (cuentaData.moneda || 'PEN')) {
+          throw new Error('La cuenta financiera debe tener la misma moneda del documento.');
+        }
+        ledgerResultado = applyMovement(ledgerActual, {
+          cuenta_id: cuentaFin.id,
+          tipo: 'EGRESO',
+          monto: montoPagado,
+          origen_modulo: 'CXP',
+          referencia_documento: cuentaData.comprobante_referencia || '',
+          concepto: `Adelanto CxP ${cuentaData.cliente_proveedor_nombre || ''} (${primerAbono.metodo_pago || 'Transferencia'})`,
+          sucursal_id: String(cuentaData.sucursal_id || '1'),
+        }, { ...ledgerCtx(), usuario_nombre: primerAbono.usuario || ledgerCtx().usuario_nombre });
+
+        abonosProcesados = [{
+          ...primerAbono,
+          destino_fondos: 'CUENTA_FINANCIERA',
+          cuenta_financiera_id: cuentaFin.id,
+          movimiento_tesoreria_id: ledgerResultado.movimiento.id,
+        }, ...abonosProcesados.slice(1)];
+      }
+    }
+
     const nuevaCuenta = {
       ...cuentaData,
       moneda: cuentaData.moneda || 'PEN',
@@ -823,12 +879,13 @@ export const FinanzasProvider = ({ children }) => {
       saldo_pendiente: saldoPendiente,
       fecha_emision: cuentaData.fecha_emision || new Date().toISOString().split('T')[0],
       estado,
-      abonos: cuentaData.abonos || []
+      abonos: abonosProcesados
     };
 
     const updated = [nuevaCuenta, ...cuentasCobrarPagar];
     setCuentasCobrarPagar(updated);
     save('ersoft_cuentas_cobrar_pagar', updated);
+    if (ledgerResultado) commitLedger(ledgerResultado.state);
 
     logAuditAction({
       usuario: 'Usuario Actual',
@@ -905,7 +962,7 @@ export const FinanzasProvider = ({ children }) => {
    * Registrar un abono a una cuenta por cobrar o por pagar.
    * Actualiza montos y estado automáticamente e inserta evento de auditoría.
    */
-  const registrarAbonoCuenta = (cuentaId, { monto, metodoPago = 'Efectivo', referencia = '', usuario = 'Usuario', cuentaFinancieraId = null }) => {
+  const registrarAbonoCuenta = (cuentaId, { monto, metodoPago = 'Efectivo', referencia = '', usuario = 'Usuario', cuentaFinancieraId = null, destinoFondos = null }) => {
     const freshAccounts = load('ersoft_cuentas_cobrar_pagar', cuentasCobrarPagar);
     const current = freshAccounts.find(c => c.id === cuentaId);
     if (!current) throw new Error('La cuenta ya no existe.');
@@ -913,33 +970,42 @@ export const FinanzasProvider = ({ children }) => {
     if (current.estado === 'ANULADO' || Number(current.saldo_pendiente) <= 0) throw new Error('La cuenta está pagada o anulada.');
     const abonoMonto = Math.round(Number(monto) * 100) / 100;
     if (abonoMonto > Number(current.saldo_pendiente)) throw new Error('El abono excede el saldo actualizado.');
-    const cashSession = metodoPago === 'Efectivo' ? assertCanOperatePOS(current.sucursal_id) : null;
-    if (cashSession && current.moneda && current.moneda !== 'PEN') throw new Error('La caja opera en PEN. Registra el abono en otra moneda por transferencia.');
     if (!Number.isFinite(abonoMonto) || abonoMonto <= 0) {
       throw new Error('El monto del abono debe ser mayor a 0');
     }
 
-    // Cuenta financiera obligatoria: destino del abono CxC u origen del pago CxP.
-    const ledgerActual = loadLedger();
-    const cuentaFin = ledgerActual.cuentas.find((c) => String(c.id) === String(cuentaFinancieraId));
-    if (!cuentaFin) throw new Error('Selecciona la cuenta financiera del movimiento.');
-    const habilitadaPorMetodo = Boolean(cuentaFin.activa) && cuentaFin.es_corporativa
-      && isCuentaVinculadaMetodoTesoreria(cuentaFin.id, current.sucursal_id);
-    if (!cuentaAtiendeSucursal(cuentaFin, current.sucursal_id, isGlobalScope) && !habilitadaPorMetodo) {
-      throw new Error('La cuenta financiera no corresponde a la sucursal del documento.');
+    const usaCajaActiva = destinoFondos === 'CAJA_ACTIVA' || (metodoPago === 'Efectivo' && !cuentaFinancieraId);
+    let cashSession = null;
+    let cuentaFin = null;
+    let ledgerResultado = null;
+
+    if (usaCajaActiva) {
+      // Caso A: Efectivo de Caja del Turno -> va a caja_id y NO duplica en movimientosTesoreria.
+      cashSession = assertCanOperatePOS(current.sucursal_id);
+      if (current.moneda && current.moneda !== 'PEN') {
+        throw new Error('La caja opera en PEN. Registra el abono en otra moneda por cuenta financiera.');
+      }
+    } else {
+      // Caso B: Cuenta financiera (de sucursal o corporativa, incluyendo bóveda/caja fuerte).
+      const ledgerActual = loadLedger();
+      cuentaFin = ledgerActual.cuentas.find((c) => String(c.id) === String(cuentaFinancieraId));
+      if (!cuentaFin || !cuentaFin.activa) throw new Error('Selecciona la cuenta financiera activa del movimiento.');
+      const habilitadaCorporativa = Boolean(cuentaFin.activa) && Boolean(cuentaFin.es_corporativa);
+      if (!cuentaAtiendeSucursal(cuentaFin, current.sucursal_id, isGlobalScope) && !habilitadaCorporativa) {
+        throw new Error('La cuenta financiera no corresponde a la sucursal del documento.');
+      }
+      if (cuentaFin.moneda !== (current.moneda || 'PEN')) throw new Error('La cuenta financiera debe tener la misma moneda del documento.');
+      // Se valida el saldo ANTES de modificar la cuenta por cobrar/pagar (atomicidad).
+      ledgerResultado = applyMovement(ledgerActual, {
+        cuenta_id: cuentaFin.id,
+        tipo: current.tipo === 'POR_COBRAR' ? 'INGRESO' : 'EGRESO',
+        monto: abonoMonto,
+        origen_modulo: current.tipo === 'POR_COBRAR' ? 'CXC' : 'CXP',
+        referencia_documento: current.comprobante_referencia,
+        concepto: `${current.tipo === 'POR_COBRAR' ? 'Abono' : 'Pago'} ${current.cliente_proveedor_nombre} (${metodoPago})`,
+        sucursal_id: String(current.sucursal_id),
+      }, { ...ledgerCtx(), usuario_nombre: usuario || ledgerCtx().usuario_nombre });
     }
-    if (cuentaFin.moneda !== (current.moneda || 'PEN')) throw new Error('La cuenta financiera debe tener la misma moneda del documento.');
-    // Se valida el saldo ANTES de modificar la cuenta por cobrar/pagar (atomicidad).
-    const ledgerResultado = applyMovement(ledgerActual, {
-      cuenta_id: cuentaFin.id,
-      tipo: current.tipo === 'POR_COBRAR' ? 'INGRESO' : 'EGRESO',
-      monto: abonoMonto,
-      origen_modulo: current.tipo === 'POR_COBRAR' ? 'CXC' : 'CXP',
-      referencia_documento: current.comprobante_referencia,
-      concepto: `${current.tipo === 'POR_COBRAR' ? 'Abono' : 'Pago'} ${current.cliente_proveedor_nombre} (${metodoPago})`,
-      sucursal_id: String(current.sucursal_id),
-      caja_sesion_id: cashSession?.id,
-    }, { ...ledgerCtx(), usuario_nombre: usuario || ledgerCtx().usuario_nombre });
 
     let prevCuenta = null;
     let nextCuenta = null;
@@ -955,9 +1021,10 @@ export const FinanzasProvider = ({ children }) => {
           id: Date.now(),
           fecha: new Date().toISOString().split('T')[0],
           monto: abonoMonto,
-          caja_id: cashSession?.id,
-          cuenta_financiera_id: cuentaFin.id,
-          movimiento_tesoreria_id: ledgerResultado.movimiento.id,
+          destino_fondos: usaCajaActiva ? 'CAJA_ACTIVA' : 'CUENTA_FINANCIERA',
+          caja_id: cashSession?.id || null,
+          cuenta_financiera_id: cuentaFin?.id || null,
+          movimiento_tesoreria_id: ledgerResultado?.movimiento?.id || null,
           moneda: current.moneda || 'PEN',
           metodo_pago: metodoPago,
           referencia,
@@ -1124,30 +1191,34 @@ export const FinanzasProvider = ({ children }) => {
    * Aprobar o rechazar rendición de gastos operativos (RN-03, RN-04).
    * Si es aprobada, cuenta como gasto operativo deducible en el P&G.
    */
-  const aprobarRechazarRendicion = (rendicionId, nuevoEstado, motivo = '', usuarioAprobador = 'Administrador', { cuentaFinancieraId = null } = {}) => {
+  const aprobarRechazarRendicion = (rendicionId, nuevoEstado, motivo = '', usuarioAprobador = 'Administrador', { cuentaFinancieraId = null, destinoFondos = null, metodoPago = null } = {}) => {
     const rendicionActual = rendicionesGastos.find(r => r.id === rendicionId);
     requireAccess('tesoreria_gastos', 'APROBAR_RENDICION', rendicionActual);
     if (!['APROBADO', 'RECHAZADO'].includes(nuevoEstado)) {
       throw new Error('El estado debe ser APROBADO o RECHAZADO');
     }
 
-    // Desembolso opcional: descuenta la cuenta origen y valida saldo antes de aprobar.
+    // Desembolso opcional: Caja activa del turno (sin duplicar en movimientosTesoreria) o Cuenta Financiera.
     let ledgerResultado = null;
     let cuentaOrigen = null;
-    if (nuevoEstado === 'APROBADO' && cuentaFinancieraId) {
+    let cashSessionRendicion = null;
+    if (nuevoEstado === 'APROBADO') {
       if (rendicionActual?.estado !== 'PENDIENTE_APROBACION') throw new Error('La rendición ya fue resuelta.');
-      const ledgerActual = loadLedger();
-      cuentaOrigen = ledgerActual.cuentas.find((c) => String(c.id) === String(cuentaFinancieraId));
-      const habilitadaPorMetodo = Boolean(cuentaOrigen?.activa) && cuentaOrigen?.es_corporativa
-        && isCuentaVinculadaMetodoTesoreria(cuentaOrigen.id, rendicionActual.sucursal_id);
-      if (!cuentaOrigen || (!cuentaAtiendeSucursal(cuentaOrigen, rendicionActual.sucursal_id, isGlobalScope) && !habilitadaPorMetodo)) {
-        throw new Error('La cuenta de desembolso no corresponde a la sucursal de la rendición.');
+      if (destinoFondos === 'CAJA_ACTIVA') {
+        cashSessionRendicion = assertCanOperatePOS(rendicionActual.sucursal_id);
+      } else if (cuentaFinancieraId) {
+        const ledgerActual = loadLedger();
+        cuentaOrigen = ledgerActual.cuentas.find((c) => String(c.id) === String(cuentaFinancieraId));
+        const habilitadaCorporativa = Boolean(cuentaOrigen?.activa) && Boolean(cuentaOrigen?.es_corporativa);
+        if (!cuentaOrigen || !cuentaOrigen.activa || (!cuentaAtiendeSucursal(cuentaOrigen, rendicionActual.sucursal_id, isGlobalScope) && !habilitadaCorporativa)) {
+          throw new Error('La cuenta de desembolso no corresponde a la sucursal de la rendición.');
+        }
+        ledgerResultado = applyMovement(ledgerActual, {
+          cuenta_id: cuentaOrigen.id, tipo: 'EGRESO', monto: rendicionActual.monto, origen_modulo: 'RENDICION',
+          referencia_documento: rendicionActual.comprobante_referencia || `REND-${rendicionActual.id}`,
+          concepto: `Desembolso rendición: ${rendicionActual.concepto}`, sucursal_id: String(rendicionActual.sucursal_id),
+        }, { ...ledgerCtx(), usuario_nombre: usuarioAprobador });
       }
-      ledgerResultado = applyMovement(ledgerActual, {
-        cuenta_id: cuentaOrigen.id, tipo: 'EGRESO', monto: rendicionActual.monto, origen_modulo: 'RENDICION',
-        referencia_documento: rendicionActual.comprobante_referencia || `REND-${rendicionActual.id}`,
-        concepto: `Desembolso rendición: ${rendicionActual.concepto}`, sucursal_id: String(rendicionActual.sucursal_id),
-      }, { ...ledgerCtx(), usuario_nombre: usuarioAprobador });
     }
 
     let prevItem = null;
@@ -1158,7 +1229,9 @@ export const FinanzasProvider = ({ children }) => {
         prevItem = { ...r };
         nextItem = {
           ...r,
-          ...(ledgerResultado ? { cuenta_financiera_id: cuentaOrigen.id, movimiento_tesoreria_id: ledgerResultado.movimiento.id } : {}),
+          ...(cashSessionRendicion ? { caja_id: cashSessionRendicion.id, destino_fondos: 'CAJA_ACTIVA' } : {}),
+          ...(ledgerResultado ? { cuenta_financiera_id: cuentaOrigen.id, movimiento_tesoreria_id: ledgerResultado.movimiento.id, destino_fondos: 'CUENTA_FINANCIERA' } : {}),
+          ...(metodoPago ? { metodo_pago_desembolso: metodoPago } : {}),
           estado: nuevoEstado,
           fecha_resolucion: new Date().toISOString().split('T')[0],
           motivo_rechazo: nuevoEstado === 'RECHAZADO' ? motivo : '',

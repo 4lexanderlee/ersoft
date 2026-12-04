@@ -2,21 +2,26 @@ import React, { useState, useMemo } from 'react';
 import { usePermission } from '../../hooks/usePermission';
 import { useDS } from '../../hooks/useDS';
 import { useAuth } from '../../context/AuthContext';
+import { useEmpresa } from '../../context/EmpresaContext';
 import { useFinanzas } from '../../context/FinanzasContext';
+import { resolveAccountForPaymentMethod } from '../../utils/treasuryLedger';
 import Card from '../ui/Card';
 import Btn from '../ui/Btn';
 import Input from '../ui/Input';
 import { validateDocNumber, sanitizeDocNumber } from '../../utils/clientValidations';
-import { loadSucursales, formatPEN, selectCls } from './rendicionesUtils';
-
-const METODOS_PAGO = ['Transferencia BCP', 'BBVA', 'Interbank', 'Efectivo', 'Yape / Plin', 'Depósito en cuenta', 'Cheque diferido'];
+import { loadSucursales, formatPEN, selectCls, cuentaOptionLabel, sugerirCuentaPorMetodo } from './rendicionesUtils';
 
 const NuevaCxPModal = ({ isOpen, onClose, onSuccess, branchId = 'TODAS' }) => {
   const ds = useDS();
   const { user } = useAuth();
+  const { metodosPago } = useEmpresa();
   const { can, isGlobalScope, effectiveSucursalId } = usePermission();
-  const { addCuenta } = useFinanzas();
+  const { addCuenta, getCuentasDisponibles } = useFinanzas();
   const sucursales = useMemo(() => loadSucursales(), []);
+  const metodosTesoreria = useMemo(
+    () => metodosPago.filter((m) => m.activo !== false && m.disponible_en_tesoreria !== false),
+    [metodosPago],
+  );
 
   const [todayStr] = useState(() => new Date().toISOString().split('T')[0]);
   const [in30Days] = useState(() => new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]);
@@ -35,8 +40,26 @@ const NuevaCxPModal = ({ isOpen, onClose, onSuccess, branchId = 'TODAS' }) => {
   // Pago adelantado opcional
   const [conAdelanto, setConAdelanto] = useState(false);
   const [montoAdelanto, setMontoAdelanto] = useState('');
-  const [metodoPago, setMetodoPago] = useState(METODOS_PAGO[0]);
+  const [metodoPagoId, setMetodoPagoId] = useState(() => metodosTesoreria[0]?.id || '');
+  const [cuentaAdelantoId, setCuentaAdelantoId] = useState('');
   const [referenciaAbono, setReferenciaAbono] = useState('');
+
+  const cuentasDisponibles = useMemo(
+    () => getCuentasDisponibles(sucursalId, 'PEN'),
+    [getCuentasDisponibles, sucursalId],
+  );
+
+  const selectedMetodoObj = metodosTesoreria.find((m) => String(m.id) === String(metodoPagoId)) || metodosTesoreria[0] || null;
+
+  const resolverCuentaAdelanto = (metodoObj, cuentasDisp) => {
+    if (!metodoObj) return '';
+    if (metodoObj.es_efectivo) return 'CAJA_ACTIVA';
+    const enrutada = resolveAccountForPaymentMethod(metodoObj, sucursalId, cuentasDisp);
+    if (enrutada && cuentasDisp.some((c) => String(c.id) === String(enrutada.id))) return String(enrutada.id);
+    return String(sugerirCuentaPorMetodo(metodoObj.nombre, cuentasDisp) || '');
+  };
+
+  const effectiveCuentaAdelantoId = cuentaAdelantoId || resolverCuentaAdelanto(selectedMetodoObj, cuentasDisponibles);
 
   const [errors, setErrors] = useState({});
 
@@ -69,6 +92,9 @@ const NuevaCxPModal = ({ isOpen, onClose, onSuccess, branchId = 'TODAS' }) => {
       } else if (adelanto > total) {
         newErrors.montoAdelanto = `El adelanto no puede exceder el monto total (${formatPEN(total)}).`;
       }
+      if (!effectiveCuentaAdelantoId) {
+        newErrors.cuentaAdelanto = 'Seleccione el origen de fondos o cuenta financiera.';
+      }
     }
 
     if (!fechaEmision) newErrors.fechaEmision = 'Seleccione la fecha de emisión.';
@@ -85,11 +111,16 @@ const NuevaCxPModal = ({ isOpen, onClose, onSuccess, branchId = 'TODAS' }) => {
     const saldoPendiente = Math.max(0, parseFloat((total - adelanto).toFixed(2)));
     const estado = saldoPendiente === 0 ? 'PAGADO' : adelanto > 0 ? 'PARCIAL' : 'PENDIENTE';
 
+    const esCajaActiva = effectiveCuentaAdelantoId === 'CAJA_ACTIVA';
+    const metodoNombre = selectedMetodoObj?.es_efectivo ? 'Efectivo' : (selectedMetodoObj?.nombre || 'Transferencia');
+
     const abonos = adelanto > 0 ? [{
       id: Date.now(),
       fecha: fechaEmision,
       monto: adelanto,
-      metodo_pago: metodoPago,
+      metodo_pago: metodoNombre,
+      destino_fondos: esCajaActiva ? 'CAJA_ACTIVA' : 'CUENTA_FINANCIERA',
+      cuenta_financiera_id: esCajaActiva ? null : effectiveCuentaAdelantoId,
       referencia: referenciaAbono.trim() || 'Pago adelantado inicial',
       usuario: user?.name || user?.username || 'Usuario'
     }] : [];
@@ -108,6 +139,8 @@ const NuevaCxPModal = ({ isOpen, onClose, onSuccess, branchId = 'TODAS' }) => {
       fecha_emision: fechaEmision,
       fecha_vencimiento: fechaVencimiento,
       sucursal_id: String(sucursalId),
+      adelanto_destino_fondos: adelanto > 0 ? (esCajaActiva ? 'CAJA_ACTIVA' : 'CUENTA_FINANCIERA') : null,
+      adelanto_cuenta_financiera_id: adelanto > 0 && !esCajaActiva ? effectiveCuentaAdelantoId : null,
       estado,
       abonos
     };
@@ -320,14 +353,40 @@ const NuevaCxPModal = ({ isOpen, onClose, onSuccess, branchId = 'TODAS' }) => {
                 <div className="flex flex-col gap-1">
                   <label className={`text-xs font-semibold uppercase tracking-wider ${ds.muted}`}>Método de Pago</label>
                   <select
-                    value={metodoPago}
-                    onChange={(e) => setMetodoPago(e.target.value)}
+                    value={selectedMetodoObj?.id || ''}
+                    onChange={(e) => {
+                      const nuevoId = e.target.value;
+                      setMetodoPagoId(nuevoId);
+                      const mObj = metodosTesoreria.find((m) => String(m.id) === String(nuevoId)) || null;
+                      setCuentaAdelantoId(resolverCuentaAdelanto(mObj, cuentasDisponibles));
+                      setErrors(p => ({ ...p, cuentaAdelanto: null }));
+                    }}
                     className={selectCls(ds)}
                   >
-                    {METODOS_PAGO.map(m => (
-                      <option key={m} value={m}>{m}</option>
+                    {metodosTesoreria.map(m => (
+                      <option key={m.id} value={m.id}>{m.nombre}</option>
                     ))}
                   </select>
+                </div>
+                <div className="flex flex-col gap-1 sm:col-span-3">
+                  <label className={`text-xs font-semibold uppercase tracking-wider ${ds.muted}`}>Origen de Fondos / Cuenta Financiera</label>
+                  <select
+                    value={effectiveCuentaAdelantoId}
+                    onChange={(e) => {
+                      setCuentaAdelantoId(e.target.value);
+                      setErrors(p => ({ ...p, cuentaAdelanto: null }));
+                    }}
+                    className={selectCls(ds)}
+                  >
+                    <option value="">Selecciona origen de fondos…</option>
+                    {selectedMetodoObj?.es_efectivo && (
+                      <option value="CAJA_ACTIVA">Caja activa del turno (Efectivo)</option>
+                    )}
+                    {cuentasDisponibles.map(c => (
+                      <option key={c.id} value={c.id}>{cuentaOptionLabel(c)}</option>
+                    ))}
+                  </select>
+                  {errors.cuentaAdelanto && <p className="text-xs text-red-400">{errors.cuentaAdelanto}</p>}
                 </div>
                 <Input
                   label="N° Operación / Referencia"

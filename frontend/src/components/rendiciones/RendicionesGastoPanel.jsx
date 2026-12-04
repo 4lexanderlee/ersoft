@@ -66,14 +66,12 @@ const RendicionesGastoPanel = ({ hideCreate = false, branchId = 'TODAS' }) => {
   const cuentasDesembolso = aprobando ? getCuentasDisponibles(aprobando.sucursal_id, 'PEN') : [];
 
   const calcularSugerenciaDesembolso = (metodoObj, sucursalId, cuentasDisp) => {
-    if (!metodoObj || cuentasDisp.length === 0) return '';
+    if (!metodoObj) return '';
+    if (metodoObj.es_efectivo) return 'CAJA_ACTIVA';
+    if (cuentasDisp.length === 0) return '';
     const enrutada = resolveAccountForPaymentMethod(metodoObj, sucursalId, cuentasDisp);
     if (enrutada && cuentasDisp.some((c) => String(c.id) === String(enrutada.id))) {
       return String(enrutada.id);
-    }
-    if (metodoObj.es_efectivo) {
-      const ef = cuentasDisp.find((c) => c.tipo_cuenta === 'EFECTIVO');
-      if (ef) return String(ef.id);
     }
     return String(sugerirCuentaPorMetodo(metodoObj.nombre, cuentasDisp) || '');
   };
@@ -81,11 +79,17 @@ const RendicionesGastoPanel = ({ hideCreate = false, branchId = 'TODAS' }) => {
   const abrirAprobacion = (r) => {
     if (!canAprobar) return;
     const cuentasDisp = getCuentasDisponibles(r.sucursal_id, 'PEN');
-    const primerMetodo = metodosTesoreria[0] || null;
-    const sugerida = calcularSugerenciaDesembolso(primerMetodo, r.sucursal_id, cuentasDisp);
+    const metodoPref = (r.metodo_pago_sugerido_id && metodosTesoreria.find((m) => String(m.id) === String(r.metodo_pago_sugerido_id)))
+      || metodosTesoreria[0] || null;
+    const sugerida = calcularSugerenciaDesembolso(metodoPref, r.sucursal_id, cuentasDisp);
+    const cuentaPref = r.origen_sugerido === 'CAJA_ACTIVA'
+      ? 'CAJA_ACTIVA'
+      : (r.cuenta_financiera_sugerida_id && cuentasDisp.some((c) => String(c.id) === String(r.cuenta_financiera_sugerida_id)))
+        ? String(r.cuenta_financiera_sugerida_id)
+        : sugerida;
     setAprobando(r);
-    setMetodoDesembolsoId(primerMetodo?.id || '');
-    setCuentaDesembolsoId(sugerida);
+    setMetodoDesembolsoId(metodoPref?.id || '');
+    setCuentaDesembolsoId(cuentaPref);
     setCuentaSugeridaId(sugerida);
     setAprobarError('');
   };
@@ -102,9 +106,19 @@ const RendicionesGastoPanel = ({ hideCreate = false, branchId = 'TODAS' }) => {
 
   const confirmarAprobacion = () => {
     if (!canAprobar || !aprobando) return;
-    if (cuentasDesembolso.length > 0 && !cuentaDesembolsoId) { setAprobarError('Selecciona la cuenta de la que se desembolsa el gasto.'); return; }
+    const metodoObj = metodosTesoreria.find((m) => String(m.id) === String(metodoDesembolsoId)) || null;
+    const metodoNombre = metodoObj?.es_efectivo ? 'Efectivo' : (metodoObj?.nombre || '');
+    const esCajaActiva = cuentaDesembolsoId === 'CAJA_ACTIVA';
+    if (!esCajaActiva && cuentasDesembolso.length > 0 && !cuentaDesembolsoId) {
+      setAprobarError('Selecciona la cuenta de la que se desembolsa el gasto.');
+      return;
+    }
     try {
-      aprobarRechazarRendicion(aprobando.id, 'APROBADO', '', user?.name || 'Administrador', { cuentaFinancieraId: cuentaDesembolsoId || null });
+      aprobarRechazarRendicion(aprobando.id, 'APROBADO', '', user?.name || 'Administrador', {
+        cuentaFinancieraId: esCajaActiva ? null : (cuentaDesembolsoId || null),
+        destinoFondos: esCajaActiva ? 'CAJA_ACTIVA' : (cuentaDesembolsoId ? 'CUENTA_FINANCIERA' : null),
+        metodoPago: metodoNombre,
+      });
       setAprobando(null);
     } catch (err) {
       setAprobarError(err.message);
@@ -239,6 +253,7 @@ const RendicionesGastoPanel = ({ hideCreate = false, branchId = 'TODAS' }) => {
                   </div>
                   <select value={cuentaDesembolsoId} onChange={(e) => { setCuentaDesembolsoId(e.target.value); setAprobarError(''); }} className={selectCls(ds)}>
                     <option value="">Selecciona una cuenta…</option>
+                    <option value="CAJA_ACTIVA">Caja activa del turno (Efectivo)</option>
                     {cuentasDesembolso.map((c) => <option key={c.id} value={c.id}>{cuentaOptionLabel(c)}</option>)}
                   </select>
                   <p className={`text-xs ${ds.muted}`}>Se registrará un EGRESO en el Kardex de Tesorería por {formatPEN(aprobando.monto)}.</p>

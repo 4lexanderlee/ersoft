@@ -54,6 +54,11 @@ const ModuleProtectedRoute = ({ children, moduleKey }) => {
   return can(moduleKey, 'VER') ? children : <Navigate to="/principal" replace />;
 };
 
+const VentasRedirectToProductos = () => {
+  const location = useLocation();
+  return <Navigate to="/ventas/productos" state={location.state} replace />;
+};
+
 function AppRoutes() {
   return (
     <Routes>
@@ -86,7 +91,14 @@ function AppRoutes() {
         </Route>
 
         <Route path="graficos" element={<ModuleProtectedRoute moduleKey="graficos"><Graficos /></ModuleProtectedRoute>} />
-        <Route path="ventas" element={<ModuleProtectedRoute moduleKey="ventas"><Ventas /></ModuleProtectedRoute>} />
+        <Route path="ventas" element={<ModuleProtectedRoute moduleKey="ventas"><Ventas /></ModuleProtectedRoute>}>
+          <Route index element={<VentasRedirectToProductos />} />
+          <Route path="productos" element={null} />
+          <Route path="cliente" element={null} />
+          <Route path="cotizar" element={null} />
+          <Route path="pagar" element={null} />
+          <Route path="*" element={<VentasRedirectToProductos />} />
+        </Route>
         <Route path="tbf" element={<ModuleProtectedRoute moduleKey="tbf"><TBF /></ModuleProtectedRoute>} />
         <Route path="inventario" element={<Navigate to="/inventario/productos" replace />} />
         <Route path="inventario/kardex" element={<ModuleProtectedRoute moduleKey="inventario"><Kardex /></ModuleProtectedRoute>} />

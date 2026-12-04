@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useTheme } from '../context/ThemeContext';
 import { useInventario } from '../context/InventarioContext';
 import { useEmpresa } from '../context/EmpresaContext';
@@ -9,7 +9,6 @@ import {
   FaArrowLeft, FaSearch, FaShoppingCart, FaTrash, FaImage,
   FaPlus, FaMinus, FaTimes, FaChevronDown, FaChevronUp,
   FaLock, FaCashRegister, FaFire, FaLayerGroup, FaCheckCircle,
-  FaPaperPlane,
 } from 'react-icons/fa';
 import { MdTune } from 'react-icons/md';
 import PageHeader from '../components/ui/PageHeader';
@@ -26,8 +25,13 @@ import {
 import {
   validateSale,
   validateQuoteForCRM,
+  buildQuoteSignature,
   calculateCreditSummary,
   resolvePosAccessState,
+  resolveVentasRouteGuard,
+  hasCartItems,
+  getActivePosPaymentMethods,
+  getAvailablePosAccounts,
   allowsDecimals,
   getUnitLabel,
   getNubefactUnitCode,
@@ -43,8 +47,8 @@ import {
   addDaysIso,
   generateVentaAlCredito,
   NUBEFACT_TIPO_COMPROBANTE,
-  ADELANTO_PAYMENT_METHODS,
   ADELANTO_METHOD_TO_KEY,
+  POS_DRAFT_STORAGE_KEY,
   TOP_DEMAND_LIMIT,
 } from '../utils/saleRules';
 import Card from '../components/ui/Card';
@@ -64,6 +68,68 @@ import { getVariantLabel, getProductAttributeDefs } from '../utils/variantUtils'
 const DOC_TYPES = ['DNI', 'CE', 'RUC', '-'];
 const DOC_TYPE_LABELS = { DNI: 'DNI', CE: 'CE', RUC: 'RUC', '-': 'Varios (-)' };
 const SALE_TYPES = ['Ticket', 'Boleta', 'Factura', 'Cotizar'];
+
+const loadPosDraft = () => {
+  try {
+    if (typeof sessionStorage === 'undefined') return null;
+    const raw = sessionStorage.getItem(POS_DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
+const savePosDraft = (draft) => {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    sessionStorage.setItem(POS_DRAFT_STORAGE_KEY, JSON.stringify(draft));
+  } catch {
+    // ignore storage errors
+  }
+};
+
+const clearPosDraft = () => {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    sessionStorage.removeItem(POS_DRAFT_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+};
+
+const hydratePreloadCart = (rawPreloadCart = [], productos = [], servicios = []) =>
+  (Array.isArray(rawPreloadCart) ? rawPreloadCart : []).reduce((rows, line) => {
+    if (!line?.item) return rows;
+    const type = line.item._type || (String(line.item.tipo || '').toUpperCase() === 'SERVICIO' ? 'Servicio' : 'Producto');
+    const source = (type === 'Servicio' ? servicios : productos).find(
+      (p) => String(p.id) === String(line.item.parentProductId ?? line.item.id)
+        && p.nombre === (line.item.nombreBase || line.item.nombre),
+    );
+    const baseItem = { ...source, ...line.item, precio: line.item.precio, _type: type };
+    const isDec = allowsDecimals(baseItem);
+    const qty = normalizeQty(line.qty, isDec);
+    if (qty <= 0) return rows;
+    const key = baseItem.varianteId
+      ? `${type}-${baseItem.parentProductId || baseItem.id}-var-${baseItem.varianteId}`
+      : `${type}-${baseItem.id}`;
+    const exists = rows.some((row) => {
+      const rKey = row.item.varianteId
+        ? `${row.item._type}-${row.item.parentProductId || row.item.id}-var-${row.item.varianteId}`
+        : `${row.item._type}-${row.item.id}`;
+      return rKey === key;
+    });
+    if (exists) {
+      return rows.map((row) => {
+        const rKey = row.item.varianteId
+          ? `${row.item._type}-${row.item.parentProductId || row.item.id}-var-${row.item.varianteId}`
+          : `${row.item._type}-${row.item.id}`;
+        return rKey === key ? { ...row, qty: normalizeQty(row.qty + qty, isDec) } : row;
+      });
+    }
+    return [...rows, { cartKey: key, item: baseItem, qty }];
+  }, []);
 
 const computeCartPromotionsDiscount = (cart = [], sucursalId = '1', appliedCodes = []) => {
   try {
@@ -386,7 +452,7 @@ const VariantSelectorModal = ({ product, cart, onAddVariant, onClose }) => {
 /* ─────────────────────────────────────────────────────────────────
    STEP 1 – Product selection + cart
 ───────────────────────────────────────────────────────────────── */
-const StepProductos = ({ cart, setCart, onNext, theme, pageBg, sucursalId, onSucursalChange, crmPreloadInfo, appliedCodes = [] }) => {
+const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucursalId, onSucursalChange, crmPreloadInfo, appliedCodes = [] }) => {
   const ds = useDS();
   const { isGlobalScope } = usePermission();
   const { empresa } = useEmpresa();
@@ -589,7 +655,14 @@ const StepProductos = ({ cart, setCart, onNext, theme, pageBg, sucursalId, onSuc
       return next;
     });
   };
-  const clearCart = () => { setCart([]); setRawInputs({}); };
+  const clearCart = () => {
+    setRawInputs({});
+    if (typeof onClearCart === 'function') {
+      onClearCart();
+    } else {
+      setCart([]);
+    }
+  };
 
   const getDisplayQty = (key) => {
     const strKey = String(key);
@@ -1285,54 +1358,147 @@ const StepCliente = ({
   sucursalId,
   appliedCodes: externalCodes,
   setAppliedCodes: setExternalCodes,
+  isQuoteRoute = false,
+  saleData: persistedSaleData = null,
+  clientDraft = null,
+  onClientDraftChange = null,
+  lastQuoteSignature = null,
+  lastQuoteInfo = null,
+  onQuoteRegistered = null,
 }) => {
   const ds = useDS();
   const { can } = usePermission();
-  const { addOportunidad, addSeguimiento } = useCRM();
-  const [condicionPago, setCondicionPago] = useState('CONTADO');
-  const [fechaVencimiento, setFechaVencimiento] = useState(() => addDaysIso(todayLima(), 30));
-  const [numCuotas, setNumCuotas] = useState(1);
-  const [cuotasCredito, setCuotasCredito] = useState([]);
-  const [usarAdelanto, setUsarAdelanto] = useState(false);
-  const [adelantoMonto, setAdelantoMonto] = useState('');
-  const [adelantoMetodo, setAdelantoMetodo] = useState('Efectivo');
-  const [saleError, setSaleError] = useState('');
-  const [crmQuoteFeedback, setCrmQuoteFeedback] = useState(null);
+  const { oportunidades, addOportunidad, addSeguimiento } = useCRM();
+  const { empresa, metodosPago } = useEmpresa();
+  const { cuentasFinancieras } = useFinanzas();
   const navigate = useNavigate();
   const location = useLocation();
   const { user } = useAuth();
-  const [docType, setDocType] = useState('DNI');
-  const [docNumber, setDocNumber] = useState('');
-  const [client, setClient] = useState(null);
-  const [clientForm, setClientForm] = useState({ nombre: '', apellidos: '', documento: '', telefono: '', correo: '' });
+
+  const posAdelantoMetodos = getActivePosPaymentMethods(metodosPago);
+  const availableAdelantoAccounts = getAvailablePosAccounts(cuentasFinancieras, sucursalId);
+
+  const resolveDefaultAdelantoAccountId = (metodoObj) => {
+    if (!metodoObj || metodoObj.es_efectivo || metodoObj.modo_enrutamiento === 'CAJA_TURNO_ACTIVA') {
+      return '';
+    }
+    const resolved = resolveAccountForPaymentMethod(metodoObj, sucursalId, availableAdelantoAccounts);
+    if (resolved?.id) return String(resolved.id);
+    return availableAdelantoAccounts[0]?.id ? String(availableAdelantoAccounts[0].id) : '';
+  };
+
+  const initialPreload = clientDraft?.client !== undefined
+    ? clientDraft.client
+    : (preloadedClient || location.state?.preloadedClient || null);
+
+  const [condicionPago, setCondicionPago] = useState(
+    () => clientDraft?.condicionPago || persistedSaleData?.condicion_pago || 'CONTADO',
+  );
+  const [fechaVencimiento, setFechaVencimiento] = useState(
+    () => clientDraft?.fechaVencimiento || persistedSaleData?.fecha_vencimiento || addDaysIso(todayLima(), 30),
+  );
+  const [numCuotas, setNumCuotas] = useState(() => {
+    if (clientDraft?.numCuotas) return Number(clientDraft.numCuotas) || 1;
+    if (Array.isArray(persistedSaleData?.venta_al_credito) && persistedSaleData.venta_al_credito.length > 0) {
+      return persistedSaleData.venta_al_credito.length;
+    }
+    return 1;
+  });
+  const [cuotasCredito, setCuotasCredito] = useState(
+    () => clientDraft?.cuotasCredito || persistedSaleData?.venta_al_credito || [],
+  );
+  const [usarAdelanto, setUsarAdelanto] = useState(
+    () => clientDraft?.usarAdelanto ?? Boolean((persistedSaleData?.adelanto_monto || 0) > 0),
+  );
+  const [adelantoMonto, setAdelantoMonto] = useState(() => {
+    if (clientDraft?.adelantoMonto !== undefined) return clientDraft.adelantoMonto;
+    return (persistedSaleData?.adelanto_monto || 0) > 0 ? String(persistedSaleData.adelanto_monto) : '';
+  });
+  const [adelantoMetodoId, setAdelantoMetodoId] = useState(() => {
+    const candidateId = clientDraft?.adelantoMetodoId || persistedSaleData?.adelanto_metodo_id;
+    if (candidateId && posAdelantoMetodos.some((m) => String(m.id) === String(candidateId))) {
+      return String(candidateId);
+    }
+    const candidateName = clientDraft?.adelantoMetodo || persistedSaleData?.adelanto_metodo;
+    if (candidateName) {
+      const byName = posAdelantoMetodos.find(
+        (m) => m.nombre.toLowerCase() === String(candidateName).trim().toLowerCase(),
+      );
+      if (byName) return String(byName.id);
+    }
+    return String(posAdelantoMetodos[0]?.id || 'cash');
+  });
+
+  const selectedAdelantoMetodo =
+    posAdelantoMetodos.find((m) => String(m.id) === String(adelantoMetodoId)) || posAdelantoMetodos[0];
+  const isAdelantoEfectivo = Boolean(
+    selectedAdelantoMetodo?.es_efectivo || selectedAdelantoMetodo?.modo_enrutamiento === 'CAJA_TURNO_ACTIVA',
+  );
+
+  const [adelantoCuentaId, setAdelantoCuentaId] = useState(() => {
+    const savedCuenta = clientDraft?.adelantoCuentaId || persistedSaleData?.adelanto_cuenta_id || '';
+    if (savedCuenta) return String(savedCuenta);
+    return resolveDefaultAdelantoAccountId(selectedAdelantoMetodo);
+  });
+
+  const effectiveAdelantoCuentaId = isAdelantoEfectivo
+    ? ''
+    : availableAdelantoAccounts.some((c) => String(c.id) === String(adelantoCuentaId))
+      ? String(adelantoCuentaId)
+      : resolveDefaultAdelantoAccountId(selectedAdelantoMetodo);
+
+  const selectedAdelantoCuenta = !isAdelantoEfectivo
+    ? availableAdelantoAccounts.find((c) => String(c.id) === String(effectiveAdelantoCuentaId)) || null
+    : null;
+
+  const [saleError, setSaleError] = useState('');
+  const [crmQuoteFeedback, setCrmQuoteFeedback] = useState(() => lastQuoteInfo || null);
+
+  const [docType, setDocType] = useState(
+    () => clientDraft?.docType || persistedSaleData?.client?.docType || initialPreload?.docType || 'DNI',
+  );
+  const [docNumber, setDocNumber] = useState(
+    () =>
+      clientDraft?.docNumber
+      ?? persistedSaleData?.client?.documento
+      ?? initialPreload?.docNumber
+      ?? initialPreload?.documento
+      ?? '',
+  );
+  const [client, setClient] = useState(() => initialPreload);
+  const [clientForm, setClientForm] = useState(() => {
+    if (clientDraft?.clientForm) return clientDraft.clientForm;
+    if (persistedSaleData?.client) {
+      return {
+        nombre: persistedSaleData.client.nombre || '',
+        apellidos: persistedSaleData.client.apellidos || '',
+        documento: persistedSaleData.client.documento || '',
+        telefono: persistedSaleData.client.telefono || '',
+        correo: persistedSaleData.client.correo || '',
+      };
+    }
+    if (initialPreload) {
+      return {
+        nombre: initialPreload.name || initialPreload.nombre || '',
+        apellidos: initialPreload.surname || initialPreload.apellidos || '',
+        documento: initialPreload.docNumber || initialPreload.documento || '',
+        telefono: initialPreload.telefono || '',
+        correo: initialPreload.correo || '',
+      };
+    }
+    return { nombre: '', apellidos: '', documento: '', telefono: '', correo: '' };
+  });
   const [clientErrors, setClientErrors] = useState({});
-  const [saleType, setSaleType] = useState('Ticket');
+  const [rawSaleType, setRawSaleType] = useState(() => {
+    const candidate = clientDraft?.rawSaleType || persistedSaleData?.saleType;
+    return candidate && candidate !== 'Cotizar' ? candidate : 'Ticket';
+  });
   const [discountCode, setDiscountCode] = useState('');
   const [localCodes, setLocalCodes] = useState([]);
   const appliedCodes = externalCodes ?? localCodes;
   const setAppliedCodes = setExternalCodes ?? setLocalCodes;
   const [discountMsg, setDiscountMsg] = useState('');
   const [addClientMsg, setAddClientMsg] = useState('');
-
-  const { empresa } = useEmpresa();
-
-  // Pre-load client passed from Principal (Venta button) or CRM
-  useEffect(() => {
-    const preloaded = preloadedClient || location.state?.preloadedClient;
-    if (preloaded) {
-      setClient(preloaded);
-      setDocType(preloaded.docType || 'DNI');
-      setDocNumber(preloaded.docNumber || '');
-      setClientForm({
-        nombre: preloaded.name || '',
-        apellidos: preloaded.surname || '',
-        documento: preloaded.docNumber || '',
-        telefono: preloaded.telefono || '',
-        correo: preloaded.correo || '',
-      });
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const igvRate = Number(empresa?.igv) || 18;
   const { activePromos: activePromosList, rate: discount, amt: discountAmt } = computeCartPromotionsDiscount(cart, sucursalId, appliedCodes);
@@ -1349,6 +1515,11 @@ const StepCliente = ({
   // Synchronize Nubefact venta_al_credito installments when credit balance or installment count changes
   useEffect(() => {
     if (condicionPago !== 'CREDITO') return;
+    const currentSumCents = cuotasCredito.reduce((s, c) => s + Math.round((Number(c.importe) || 0) * 100), 0);
+    const expectedCents = Math.round(creditSummary.saldoPendienteCredito * 100);
+    if (cuotasCredito.length === numCuotas && currentSumCents === expectedCents && cuotasCredito.length > 0) {
+      return;
+    }
     const baseDate = /^\d{4}-\d{2}-\d{2}$/.test(fechaVencimiento) && fechaVencimiento >= todayLima()
       ? fechaVencimiento
       : addDaysIso(todayLima(), 30);
@@ -1356,6 +1527,46 @@ const StepCliente = ({
     setCuotasCredito(nextCuotas);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [condicionPago, creditSummary.saldoPendienteCredito, numCuotas]);
+
+  const selectedAdelantoMetodoId = selectedAdelantoMetodo?.id || 'cash';
+  const selectedAdelantoMetodoNombre = selectedAdelantoMetodo?.nombre || 'Efectivo';
+
+  // Persist current StepCliente form snapshot into POS draft so URL changes, Back/Forward or reload keep state
+  useEffect(() => {
+    if (typeof onClientDraftChange !== 'function') return;
+    onClientDraftChange({
+      docType,
+      docNumber,
+      client,
+      clientForm,
+      rawSaleType,
+      condicionPago,
+      fechaVencimiento,
+      numCuotas,
+      cuotasCredito,
+      usarAdelanto,
+      adelantoMonto,
+      adelantoMetodoId: selectedAdelantoMetodoId,
+      adelantoMetodo: selectedAdelantoMetodoNombre,
+      adelantoCuentaId: effectiveAdelantoCuentaId,
+    });
+  }, [
+    onClientDraftChange,
+    docType,
+    docNumber,
+    client,
+    clientForm,
+    rawSaleType,
+    condicionPago,
+    fechaVencimiento,
+    numCuotas,
+    cuotasCredito,
+    usarAdelanto,
+    adelantoMonto,
+    selectedAdelantoMetodoId,
+    selectedAdelantoMetodoNombre,
+    effectiveAdelantoCuentaId,
+  ]);
 
   const handleRedistributeCuotas = () => {
     const firstIso = nubefactDateToIso(cuotasCredito[0]?.fecha_de_pago) || fechaVencimiento || addDaysIso(todayLima(), 30);
@@ -1555,99 +1766,173 @@ const StepCliente = ({
     return true;
   });
 
-  useEffect(() => {
-    if (!availableSaleTypes.includes(saleType)) {
-      setSaleType(availableSaleTypes[0] || 'Ticket');
-    }
-  }, [docType, availableSaleTypes, saleType]);
+  const effectiveNonQuoteSaleType =
+    availableSaleTypes.includes(rawSaleType) && rawSaleType !== 'Cotizar'
+      ? rawSaleType
+      : (availableSaleTypes.find((t) => t !== 'Cotizar') || 'Ticket');
+  const saleType = isQuoteRoute ? 'Cotizar' : effectiveNonQuoteSaleType;
 
-  const handleCotizar = () => {
-    const igvRate = 18;
-    const opGravada = total / (1 + (igvRate / 100));
-    const igvMonto = total - opGravada;
-    const saleData = { client: clientForm, saleType, discount, discountAmt, subtotal, total, opGravada, igvMonto, igvRate, sucursalId };
-    const html = buildProformaHTML(empresa, cart, saleData, user?.name || user?.username || 'Vendedor');
-    const w = window.open('', '_blank');
-    if (w) { w.document.write(html); w.document.close(); }
+  const handleSelectSaleType = (nextType) => {
+    setSaleError('');
+    if (nextType === 'Cotizar') {
+      if (location.pathname !== '/ventas/cotizar') {
+        navigate('/ventas/cotizar', { replace: true });
+      }
+    } else {
+      setRawSaleType(nextType);
+      if (location.pathname !== '/ventas/cliente') {
+        navigate('/ventas/cliente', { replace: true });
+      }
+    }
   };
 
-  // Feature 5: Guardar como Cotización en CRM (Etapa COTIZADO + alerta en Calendario)
-  const handleSaveAsQuoteToCRM = () => {
+  // Botón único COTIZAR: valida cliente/carrito, registra automáticamente en CRM (COTIZADO) sin duplicar y abre PDF Proforma
+  const handleCotizar = () => {
     setSaleError('');
-    setCrmQuoteFeedback(null);
-    const effectiveDoc = clientForm.documento?.trim() || docNumber?.trim() || client?.docNumber || client?.documento || '';
+    const isVariosSelected = docType === '-';
+    const effectiveDoc = isVariosSelected
+      ? '-'
+      : (clientForm.documento?.trim() || docNumber?.trim() || client?.docNumber || client?.documento || '');
     const effectiveNombre = (clientForm.nombre || client?.nombre || client?.name || '').trim();
     const effectiveApellidos = (clientForm.apellidos || client?.apellidos || client?.surname || '').trim();
+    const effectiveTelefono = (clientForm.telefono || client?.telefono || '').trim();
+    const effectiveCorreo = (clientForm.correo || client?.correo || '').trim();
+
     const candidateClient = {
       ...client,
       ...clientForm,
       nombre: effectiveNombre,
       apellidos: effectiveApellidos,
       documento: effectiveDoc,
+      docNumber: effectiveDoc,
+      telefono: effectiveTelefono,
+      correo: effectiveCorreo,
       docType: docType || client?.docType || 'DNI',
     };
+
     const validationErr = validateQuoteForCRM({ client: candidateClient, cart });
     if (validationErr) {
       setSaleError(validationErr);
       return;
     }
 
-    const clienteNombreCompleto = `${effectiveNombre} ${effectiveApellidos}`.trim();
-    const followUpDate = todayLima();
-    const itemsCotizados = cart.map(({ item, qty }) => ({
-      id: item.parentProductId ?? item.id,
-      varianteId: item.varianteId || null,
-      varianteTalla: item.varianteTalla || null,
-      varianteColor: item.varianteColor || null,
-      nombre: item.nombre,
-      precio: Number(item.precio || 0),
-      qty: Number(qty || 1),
-      cantidad: Number(qty || 1),
-      unidad_medida: getUnitLabel(item),
-      permite_decimales: allowsDecimals(item),
-      subtotal: calcExactSubtotal(qty, item.precio),
-      tipo: item._type === 'Servicio' ? 'SERVICIO' : 'PRODUCTO',
-      _type: item._type || 'Producto',
-    }));
-
-    const resumenItems = itemsCotizados
-      .map(it => `${it.nombre} x${it.qty} ${it.unidad_medida} (S/ ${it.subtotal.toFixed(2)})`)
-      .join(', ');
-
-    const nuevaOp = addOportunidad({
-      sucursal_id: String(sucursalId || '1'),
-      sucursalId: String(sucursalId || '1'),
-      titulo_pedido: `Cotización POS (${saleType}) - ${clienteNombreCompleto}`,
-      cliente_nombre: clienteNombreCompleto,
-      tipo_documento: candidateClient.docType,
-      documento: effectiveDoc,
-      cliente_documento: effectiveDoc,
-      telefono: (clientForm.telefono || client?.telefono || '').trim(),
-      cliente_telefono: (clientForm.telefono || client?.telefono || '').trim(),
-      correo: (clientForm.correo || client?.correo || '').trim(),
-      cliente_correo: (clientForm.correo || client?.correo || '').trim(),
-      etapa: 'COTIZADO',
-      monto_estimado: Number(total.toFixed(2)),
-      items_cotizados: itemsCotizados,
-      fecha_proximo_contacto: followUpDate,
-      origen: 'POS_COTIZACION',
-    });
-
-    if (nuevaOp?.oportunidad_id) {
-      addSeguimiento({
-        oportunidad_id: nuevaOp.oportunidad_id,
-        fecha_proximo_contacto: followUpDate,
-        realizado: false,
-        detalle_conversacion: `Cotización enviada desde POS (${saleType}) por S/ ${total.toFixed(2)}. Detalle: ${resumenItems}`,
-      });
+    if (!can('cotizaciones_pos_crm', 'CREAR')) {
+      setSaleError('No tienes permiso para registrar cotizaciones en el CRM.');
+      return;
     }
 
-    setCrmQuoteFeedback({
-      oportunidadId: nuevaOp?.oportunidad_id,
-      cliente: clienteNombreCompleto,
-      total: total.toFixed(2),
-      fechaAlerta: followUpDate,
+    const clienteNombreCompleto = `${effectiveNombre} ${effectiveApellidos}`.trim();
+    const followUpDate = todayLima();
+    const signature = buildQuoteSignature({
+      client: candidateClient,
+      cart,
+      sucursalId,
+      total,
+      discountAmt,
     });
+
+    const existingInCrm = (Array.isArray(oportunidades) ? oportunidades : []).find(
+      (op) => op.etapa === 'COTIZADO' && op.quote_signature === signature,
+    );
+    const alreadyRegistered = lastQuoteSignature === signature || Boolean(existingInCrm);
+
+    if (!alreadyRegistered) {
+      const itemsCotizados = cart.map(({ item, qty }) => ({
+        id: item.parentProductId ?? item.id,
+        varianteId: item.varianteId || null,
+        varianteTalla: item.varianteTalla || null,
+        varianteColor: item.varianteColor || null,
+        nombre: item.nombre,
+        precio: Number(item.precio || 0),
+        qty: Number(qty || 1),
+        cantidad: Number(qty || 1),
+        unidad_medida: getUnitLabel(item),
+        permite_decimales: allowsDecimals(item),
+        subtotal: calcExactSubtotal(qty, item.precio),
+        tipo: item._type === 'Servicio' ? 'SERVICIO' : 'PRODUCTO',
+        _type: item._type || 'Producto',
+      }));
+
+      const resumenItems = itemsCotizados
+        .map((it) => `${it.nombre} x${it.qty} ${it.unidad_medida} (S/ ${it.subtotal.toFixed(2)})`)
+        .join(', ');
+
+      const nuevaOp = addOportunidad({
+        sucursal_id: String(sucursalId || '1'),
+        sucursalId: String(sucursalId || '1'),
+        titulo_pedido: `Cotización POS - ${clienteNombreCompleto}`,
+        cliente_nombre: clienteNombreCompleto,
+        tipo_documento: candidateClient.docType,
+        documento: effectiveDoc,
+        cliente_documento: effectiveDoc,
+        telefono: effectiveTelefono,
+        cliente_telefono: effectiveTelefono,
+        correo: effectiveCorreo,
+        cliente_correo: effectiveCorreo,
+        etapa: 'COTIZADO',
+        monto_estimado: Number(total.toFixed(2)),
+        items_cotizados: itemsCotizados,
+        fecha_proximo_contacto: followUpDate,
+        vendedor_asignado: user?.name || user?.username || 'Vendedor',
+        origen: 'POS_COTIZACION',
+        quote_signature: signature,
+      });
+
+      if (nuevaOp?.oportunidad_id) {
+        addSeguimiento({
+          oportunidad_id: nuevaOp.oportunidad_id,
+          sucursal_id: String(sucursalId || '1'),
+          fecha_proximo_contacto: followUpDate,
+          realizado: false,
+          detalle_conversacion: `Cotización generada desde POS por S/ ${total.toFixed(2)}. Detalle: ${resumenItems}`,
+        });
+      }
+
+      const feedbackPayload = {
+        oportunidadId: nuevaOp?.oportunidad_id,
+        cliente: clienteNombreCompleto,
+        total: total.toFixed(2),
+        fechaAlerta: followUpDate,
+        alreadyRegistered: false,
+        headline: 'Cotización registrada en CRM y PDF generado',
+      };
+      setCrmQuoteFeedback(feedbackPayload);
+      if (typeof onQuoteRegistered === 'function') {
+        onQuoteRegistered({ signature, info: feedbackPayload });
+      }
+    } else {
+      const feedbackPayload = {
+        oportunidadId: existingInCrm?.oportunidad_id || lastQuoteInfo?.oportunidadId || null,
+        cliente: clienteNombreCompleto,
+        total: total.toFixed(2),
+        fechaAlerta: existingInCrm?.fecha_proximo_contacto || lastQuoteInfo?.fechaAlerta || followUpDate,
+        alreadyRegistered: true,
+        headline: 'Esta cotización ya está registrada en CRM sin cambios · PDF generado nuevamente',
+      };
+      setCrmQuoteFeedback(feedbackPayload);
+      if (typeof onQuoteRegistered === 'function') {
+        onQuoteRegistered({ signature, info: feedbackPayload });
+      }
+    }
+
+    const quoteSaleData = {
+      client: candidateClient,
+      saleType: 'Cotizar',
+      discount,
+      discountAmt,
+      subtotal,
+      total,
+      opGravada,
+      igvMonto,
+      igvRate,
+      sucursalId,
+    };
+    const html = buildProformaHTML(empresa, cart, quoteSaleData, user?.name || user?.username || 'Vendedor');
+    const w = typeof window !== 'undefined' ? window.open('', '_blank') : null;
+    if (w) {
+      w.document.write(html);
+      w.document.close();
+    }
   };
 
   const proceed = () => {
@@ -1655,6 +1940,7 @@ const StepCliente = ({
     const isVariosSelected = docType === '-';
     const effectiveDoc = isVariosSelected ? '-' : (clientForm.documento?.trim() || docNumber?.trim() || '');
     const rawAdelanto = condicionPago === 'CREDITO' && usarAdelanto ? Number(adelantoMonto || 0) : 0;
+    const hasActiveAdelanto = condicionPago === 'CREDITO' && usarAdelanto && rawAdelanto > 0;
 
     if (condicionPago === 'CREDITO' && usarAdelanto) {
       if (!Number.isFinite(rawAdelanto) || rawAdelanto < 0) {
@@ -1662,6 +1948,9 @@ const StepCliente = ({
       }
       if (rawAdelanto >= total && total > 0) {
         return setSaleError('El monto de adelanto debe ser menor al total de la venta (para pago total use CONTADO).');
+      }
+      if (rawAdelanto > 0 && !isAdelantoEfectivo && !selectedAdelantoCuenta) {
+        return setSaleError('Selecciona una cuenta financiera destino activa para el adelanto.');
       }
     }
 
@@ -1695,6 +1984,13 @@ const StepCliente = ({
           docType,
         };
 
+    const metodoNombre = selectedAdelantoMetodo?.nombre || 'Efectivo';
+    const metodoId = selectedAdelantoMetodo?.id || 'cash';
+    const metodoTipo = selectedAdelantoMetodo?.tipo || (isAdelantoEfectivo ? 'cash' : 'bank');
+    const metodoCodigo = selectedAdelantoMetodo?.codigo || (isAdelantoEfectivo ? 'EFECTIVO' : 'OTRO');
+    const cuentaId = hasActiveAdelanto && !isAdelantoEfectivo ? selectedAdelantoCuenta?.id || null : null;
+    const cuentaNombre = hasActiveAdelanto && !isAdelantoEfectivo ? selectedAdelantoCuenta?.nombre || null : null;
+
     const data = {
       client: resolvedClient,
       saleType,
@@ -1709,9 +2005,31 @@ const StepCliente = ({
       fecha_vencimiento: condicionPago === 'CREDITO' ? lastCuotaIso : null,
       venta_al_credito: condicionPago === 'CREDITO' ? normalizedCuotas : [],
       adelanto_monto: condicionPago === 'CREDITO' && usarAdelanto ? Number(rawAdelanto.toFixed(2)) : 0,
-      adelanto_metodo: condicionPago === 'CREDITO' && usarAdelanto && rawAdelanto > 0 ? adelantoMetodo : null,
       monto_adelanto: condicionPago === 'CREDITO' && usarAdelanto ? Number(rawAdelanto.toFixed(2)) : 0,
-      metodo_pago_adelanto: condicionPago === 'CREDITO' && usarAdelanto && rawAdelanto > 0 ? adelantoMetodo : null,
+      adelanto_metodo: hasActiveAdelanto ? metodoNombre : null,
+      metodo_pago_adelanto: hasActiveAdelanto ? metodoNombre : null,
+      adelanto_metodo_id: hasActiveAdelanto ? metodoId : null,
+      adelanto_metodo_tipo: hasActiveAdelanto ? metodoTipo : null,
+      adelanto_metodo_codigo: hasActiveAdelanto ? metodoCodigo : null,
+      adelanto_es_efectivo: hasActiveAdelanto ? isAdelantoEfectivo : null,
+      adelanto_cuenta_id: cuentaId,
+      adelanto_cuenta_nombre: cuentaNombre,
+      cuenta_destino_id: cuentaId,
+      pagos: hasActiveAdelanto
+        ? [
+            {
+              metodo_pago_id: metodoId,
+              metodo_pago: metodoNombre,
+              tipo: metodoTipo,
+              codigo: metodoCodigo,
+              es_efectivo: isAdelantoEfectivo,
+              monto: Number(rawAdelanto.toFixed(2)),
+              cuenta_id: cuentaId,
+              cuenta_destino_id: cuentaId,
+              destino_fondos: isAdelantoEfectivo ? 'CAJA_ACTIVA' : 'CUENTA_FINANCIERA',
+            },
+          ]
+        : [],
       saldo_pendiente: condicionPago === 'CREDITO' ? creditSummary.saldoPendienteCredito : 0,
       sucursalId,
     };
@@ -1777,7 +2095,7 @@ const StepCliente = ({
             </div>
             <div className="flex rounded-xl overflow-hidden bg-[#1a1a1a]">
               {availableSaleTypes.map(t => (
-                <button type="button" key={t} onClick={() => { setSaleType(t); setSaleError(''); }}
+                <button type="button" key={t} onClick={() => handleSelectSaleType(t)}
                   className={`flex-1 py-2.5 text-sm font-semibold transition-colors
                     ${saleType === t ? 'text-yellow-400 underline underline-offset-4' : 'text-gray-400 hover:text-gray-200'}`}>
                   {t === 'Ticket' ? 'Nota de Venta NV01' : t === 'Boleta' ? 'Boleta (B001)' : t === 'Factura' ? 'Factura (F001)' : t}
@@ -1959,39 +2277,80 @@ const StepCliente = ({
                   </div>
 
                   {usarAdelanto && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                      <Input
-                        filled
-                        label="Monto de Adelanto (S/)"
-                        aria-label="Monto de Adelanto (S/)"
-                        type="number"
-                        min="0"
-                        max={Math.max(0, total - 0.01).toFixed(2)}
-                        step="0.01"
-                        placeholder={`Máx. S/ ${Math.max(0, total - 0.01).toFixed(2)}`}
-                        value={adelantoMonto}
-                        onChange={e => {
-                          setAdelantoMonto(e.target.value);
-                          setSaleError('');
-                        }}
-                      />
-                      <Input
-                        filled
-                        label="Método de Pago del Adelanto"
-                        aria-label="Método de Pago del Adelanto"
-                        as="select"
-                        value={adelantoMetodo}
-                        onChange={e => {
-                          setAdelantoMetodo(e.target.value);
-                          setSaleError('');
-                        }}
-                      >
-                        {ADELANTO_PAYMENT_METHODS.map((m) => {
-                          const val = typeof m === 'string' ? m : m.value;
-                          const label = typeof m === 'string' ? m : m.label;
-                          return <option key={val} value={val}>{label}</option>;
-                        })}
-                      </Input>
+                    <div className="space-y-3 pt-1">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <Input
+                          filled
+                          label="Monto de Adelanto (S/)"
+                          aria-label="Monto de Adelanto (S/)"
+                          type="number"
+                          min="0"
+                          max={Math.max(0, total - 0.01).toFixed(2)}
+                          step="0.01"
+                          placeholder={`Máx. S/ ${Math.max(0, total - 0.01).toFixed(2)}`}
+                          value={adelantoMonto}
+                          onChange={e => {
+                            setAdelantoMonto(e.target.value);
+                            setSaleError('');
+                          }}
+                        />
+                        <Input
+                          filled
+                          label="Método de Pago del Adelanto"
+                          aria-label="Método de Pago del Adelanto"
+                          as="select"
+                          value={selectedAdelantoMetodo?.id || 'cash'}
+                          onChange={e => {
+                            const nextId = e.target.value;
+                            const nextMetodo = posAdelantoMetodos.find((m) => String(m.id) === String(nextId)) || posAdelantoMetodos[0];
+                            setAdelantoMetodoId(nextId);
+                            setAdelantoCuentaId(resolveDefaultAdelantoAccountId(nextMetodo));
+                            setSaleError('');
+                          }}
+                        >
+                          {posAdelantoMetodos.map((m) => (
+                            <option key={m.id} value={m.id}>{m.nombre}</option>
+                          ))}
+                        </Input>
+                      </div>
+
+                      {isAdelantoEfectivo ? (
+                        <div className={`rounded-xl border px-3.5 py-2.5 text-xs flex items-center justify-between gap-2 ${ds.cardFlat} ${ds.text}`}>
+                          <span>
+                            El adelanto en efectivo ingresará a la <strong>Caja activa del turno</strong> y se consolidará al cierre (sin duplicar en movimientos de tesorería).
+                          </span>
+                          <Badge color="green" size="sm">Caja activa</Badge>
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          <Input
+                            filled
+                            label="Cuenta Financiera Destino"
+                            aria-label="Cuenta Financiera Destino"
+                            as="select"
+                            value={effectiveAdelantoCuentaId}
+                            onChange={e => {
+                              setAdelantoCuentaId(e.target.value);
+                              setSaleError('');
+                            }}
+                          >
+                            {availableAdelantoAccounts.length === 0 ? (
+                              <option value="">Sin cuentas financieras activas disponibles</option>
+                            ) : (
+                              availableAdelantoAccounts.map((acc) => (
+                                <option key={acc.id} value={acc.id}>
+                                  {acc.nombre} · {acc.es_corporativa ? 'Corporativa' : `Sucursal #${acc.sucursal_id}`} ({acc.moneda || 'PEN'})
+                                </option>
+                              ))
+                            )}
+                          </Input>
+                          {selectedAdelantoCuenta && (
+                            <p className={`text-[11px] ${ds.muted}`}>
+                              Destino seleccionado: <strong>{selectedAdelantoCuenta.nombre}</strong> ({selectedAdelantoCuenta.es_corporativa ? 'Cuenta Corporativa' : `Cuenta de Sede #${selectedAdelantoCuenta.sucursal_id}`}).
+                            </p>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -2078,18 +2437,20 @@ const StepCliente = ({
             {saleError && <p role="alert" className="text-sm text-red-400">{saleError}</p>}
           </Card>
 
-          {/* Confirmación de Cotización enviada al CRM */}
+          {/* Confirmación sutil de Cotización automática en CRM + PDF */}
           {crmQuoteFeedback && (
-            <Card className="border-emerald-500/40 bg-emerald-500/10 space-y-2">
+            <Card className={`${crmQuoteFeedback.alreadyRegistered ? 'border-amber-500/40 bg-amber-500/10' : 'border-emerald-500/40 bg-emerald-500/10'} space-y-2`}>
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2 text-emerald-500 font-bold text-sm">
+                <div className={`flex items-center gap-2 font-bold text-sm ${crmQuoteFeedback.alreadyRegistered ? 'text-amber-500' : 'text-emerald-500'}`}>
                   <FaCheckCircle />
-                  <span>Cotización guardada en CRM (Etapa: COTIZADO)</span>
+                  <span>{crmQuoteFeedback.headline || 'Cotización registrada en CRM y PDF generado'}</span>
                 </div>
-                <Badge color="green" size="sm">Seguimiento: {crmQuoteFeedback.fechaAlerta}</Badge>
+                <Badge color={crmQuoteFeedback.alreadyRegistered ? 'amber' : 'green'} size="sm">
+                  Seguimiento: {crmQuoteFeedback.fechaAlerta}
+                </Badge>
               </div>
               <p className={`text-xs ${ds.text}`}>
-                Cliente: <strong>{crmQuoteFeedback.cliente}</strong> · Monto estimado: <strong>S/ {crmQuoteFeedback.total}</strong> · Alerta programada en el Calendario Operativo.
+                Cliente: <strong>{crmQuoteFeedback.cliente}</strong> · Monto cotizado: <strong>S/ {crmQuoteFeedback.total}</strong> · Etapa CRM: <strong>COTIZADO</strong>.
               </p>
               <div className="flex gap-2 pt-1">
                 <Btn type="button" size="sm" variant="secondary" onClick={() => navigate('/crm')}>
@@ -2190,7 +2551,9 @@ const StepCliente = ({
                 </div>
                 <div className="flex justify-between">
                   <span className="text-emerald-500 font-semibold">
-                    Adelanto Pagado Hoy (entra a Caja{usarAdelanto && creditSummary.adelantoPagadoHoy > 0 ? ` · ${adelantoMetodo}` : ''}):
+                    Adelanto Pagado Hoy ({isAdelantoEfectivo
+                      ? `Caja activa${usarAdelanto && creditSummary.adelantoPagadoHoy > 0 ? ` · ${selectedAdelantoMetodo?.nombre || 'Efectivo'}` : ''}`
+                      : `${selectedAdelantoCuenta?.nombre || 'Cuenta Financiera'}${usarAdelanto && creditSummary.adelantoPagadoHoy > 0 ? ` · ${selectedAdelantoMetodo?.nombre}` : ''}`}):
                   </span>
                   <span className="font-bold text-emerald-500">S/. {creditSummary.adelantoPagadoHoy.toFixed(2)}</span>
                 </div>
@@ -2213,16 +2576,6 @@ const StepCliente = ({
                   IR A PAGAR <FaArrowLeft className="rotate-180" />
                 </button>
               )}
-
-              {/* Feature 5: Botón secundario "Guardar como Cotización en CRM" */}
-              <Btn
-                type="button"
-                variant="secondary"
-                className="w-full rounded-full"
-                onClick={handleSaveAsQuoteToCRM}
-              >
-                <FaPaperPlane className="text-xs" /> Guardar como Cotización en CRM
-              </Btn>
             </div>
           </div>
         </div>
@@ -2557,7 +2910,7 @@ const buildProformaHTML = (empresa, cart, saleData, vendedor) => {
 </html>`;
 };
 
-const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
+const StepPago = ({ saleData, cart, onBack, onSaleSaved, onResetSale, theme, pageBg }) => {
   const ds = useDS();
   const { can } = usePermission();
   const {
@@ -2567,9 +2920,7 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
     refreshFinanzas,
     assertCanOperatePOS,
   } = useFinanzas();
-  const { addOportunidad, addSeguimiento } = useCRM();
   const [saleError, setSaleError] = useState('');
-  const [crmQuoteFeedback, setCrmQuoteFeedback] = useState(null);
   const savedRef = useRef(false);
   const navigate = useNavigate();
   const { productos, servicios, lotes, almacenes, bulkUpdateStock, addKardexMovimiento, refreshData } = useInventario();
@@ -2581,7 +2932,11 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
   const posMetodos = metodosPago.filter((m) => m.disponible_en_pos !== false);
   const selectedMetodoObj = posMetodos.find((m) => String(m.id) === String(selectedMethod)) || null;
 
-  const findMetodoByAdelantoLabel = (label) => {
+  const findMetodoByAdelantoLabel = (label, metodoId = null) => {
+    if (metodoId) {
+      const byId = metodosPago.find((m) => String(m.id) === String(metodoId));
+      if (byId) return byId;
+    }
     const key = ADELANTO_METHOD_TO_KEY[label] || String(label || '').trim().toLowerCase();
     return (
       metodosPago.find((m) => String(m.id) === String(key)) ||
@@ -2607,76 +2962,6 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
     saleData?.total || 0,
     saleData?.condicion_pago === 'CREDITO' ? Number(saleData?.adelanto_monto || 0) : 0
   );
-
-  // Feature 5: Guardar como Cotización en CRM (Etapa COTIZADO + alerta en Calendario)
-  const handleSaveAsQuoteToCRM = () => {
-    setSaleError('');
-    setCrmQuoteFeedback(null);
-    const candidateClient = saleData?.client || null;
-    const validationErr = validateQuoteForCRM({ client: candidateClient, cart });
-    if (validationErr) {
-      setSaleError(validationErr);
-      return;
-    }
-
-    const clienteNombreCompleto = `${candidateClient.nombre || candidateClient.name || ''} ${candidateClient.apellidos || candidateClient.surname || ''}`.trim();
-    const followUpDate = todayLima();
-    const itemsCotizados = cart.map(({ item, qty }) => ({
-      id: item.parentProductId ?? item.id,
-      varianteId: item.varianteId || null,
-      varianteTalla: item.varianteTalla || null,
-      varianteColor: item.varianteColor || null,
-      nombre: item.nombre,
-      precio: Number(item.precio || 0),
-      qty: Number(qty || 1),
-      cantidad: Number(qty || 1),
-      unidad_medida: getUnitLabel(item),
-      permite_decimales: allowsDecimals(item),
-      subtotal: calcExactSubtotal(qty, item.precio),
-      tipo: item._type === 'Servicio' ? 'SERVICIO' : 'PRODUCTO',
-      _type: item._type || 'Producto',
-    }));
-
-    const resumenItems = itemsCotizados
-      .map(it => `${it.nombre} x${it.qty} ${it.unidad_medida} (S/ ${it.subtotal.toFixed(2)})`)
-      .join(', ');
-
-    const effectiveDoc = (candidateClient.documento || candidateClient.docNumber || '').trim();
-    const nuevaOp = addOportunidad({
-      sucursal_id: String(saleData?.sucursalId || '1'),
-      sucursalId: String(saleData?.sucursalId || '1'),
-      titulo_pedido: `Cotización POS (${saleData?.saleType || 'Ticket'}) - ${clienteNombreCompleto}`,
-      cliente_nombre: clienteNombreCompleto,
-      tipo_documento: candidateClient.docType || 'DNI',
-      documento: effectiveDoc,
-      cliente_documento: effectiveDoc,
-      telefono: (candidateClient.telefono || '').trim(),
-      cliente_telefono: (candidateClient.telefono || '').trim(),
-      correo: (candidateClient.correo || '').trim(),
-      cliente_correo: (candidateClient.correo || '').trim(),
-      etapa: 'COTIZADO',
-      monto_estimado: Number((saleData?.total || 0).toFixed(2)),
-      items_cotizados: itemsCotizados,
-      fecha_proximo_contacto: followUpDate,
-      origen: 'POS_COTIZACION',
-    });
-
-    if (nuevaOp?.oportunidad_id) {
-      addSeguimiento({
-        oportunidad_id: nuevaOp.oportunidad_id,
-        fecha_proximo_contacto: followUpDate,
-        realizado: false,
-        detalle_conversacion: `Cotización enviada desde POS (${saleData?.saleType || 'Ticket'}) por S/ ${(saleData?.total || 0).toFixed(2)}. Detalle: ${resumenItems}`,
-      });
-    }
-
-    setCrmQuoteFeedback({
-      oportunidadId: nuevaOp?.oportunidad_id,
-      cliente: clienteNombreCompleto,
-      total: (saleData?.total || 0).toFixed(2),
-      fechaAlerta: followUpDate,
-    });
-  };
 
   const handleDupPantalla = () => {
     const popup = window.open('', '_blank', 'width=600,height=700');
@@ -2828,7 +3113,7 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
     ));
   };
 
-  // Feature 4 helper: Persist credit advance (adelanto) into active Caja session and update CxC balance/status
+  // Feature 4 helper: Persist credit advance (adelanto) into active Caja session or chosen financial account and update CxC
   const applyCreditAdvanceAndCxC = (saleId, totalVal) => {
     if (saleData?.condicion_pago !== 'CREDITO') return;
     const { adelantoPagadoHoy, saldoPendienteCredito, estadoCuenta } = calculateCreditSummary(
@@ -2836,6 +3121,29 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
       Number(saleData?.adelanto_monto || 0)
     );
     const metodoAdelanto = saleData?.adelanto_metodo || 'Efectivo';
+    const metodoAdelantoCfg = findMetodoByAdelantoLabel(metodoAdelanto, saleData?.adelanto_metodo_id);
+    const isAdelantoEfectivo =
+      saleData?.adelanto_es_efectivo !== undefined && saleData?.adelanto_es_efectivo !== null
+        ? Boolean(saleData.adelanto_es_efectivo)
+        : Boolean(
+            !metodoAdelantoCfg
+            || metodoAdelantoCfg.es_efectivo
+            || metodoAdelantoCfg.modo_enrutamiento === 'CAJA_TURNO_ACTIVA'
+            || metodoAdelanto === 'Efectivo',
+          );
+
+    const availablePosAccounts = getAvailablePosAccounts(cuentasFinancieras, saleData?.sucursalId || '1');
+    const explicitCuentaId =
+      saleData?.adelanto_cuenta_id
+      || saleData?.cuenta_destino_id
+      || saleData?.pagos?.[0]?.cuenta_id
+      || null;
+    const cuentaAdelanto = isAdelantoEfectivo
+      ? null
+      : (explicitCuentaId
+          ? availablePosAccounts.find((c) => String(c.id) === String(explicitCuentaId)) || null
+          : null)
+        || resolveAccountForPaymentMethod(metodoAdelantoCfg, saleData?.sucursalId, cuentasFinancieras);
 
     // 1. Update Cuenta por Cobrar in ersoft_cuentas_cobrar_pagar so it reflects ONLY the pending balance
     //    and state PARCIAL (if adelanto > 0) or PENDIENTE (if adelanto === 0)
@@ -2850,6 +3158,8 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
               fecha: nowIso,
               monto: adelantoPagadoHoy,
               metodo_pago: metodoAdelanto,
+              destino_fondos: isAdelantoEfectivo ? 'CAJA_ACTIVA' : 'CUENTA_FINANCIERA',
+              cuenta_financiera_id: cuentaAdelanto?.id || null,
               tipo: 'ADELANTO_INICIAL',
               registrado_por: user?.name || user?.username || 'Cajero POS',
             }]
@@ -2868,8 +3178,11 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
       console.error('Error actualizando Cuenta por Cobrar con adelanto:', e);
     }
 
-    // 2. If adelantoPagadoHoy > 0, add it to the active Caja session according to payment method
+    // 2. If adelantoPagadoHoy > 0, add it to the active Caja session summary and route non-cash to chosen financial account
     if (adelantoPagadoHoy > 0) {
+      const metodoTipo = isAdelantoEfectivo
+        ? 'cash'
+        : (saleData?.adelanto_metodo_tipo || metodoAdelantoCfg?.tipo || '');
       try {
         const rawSesiones = JSON.parse(localStorage.getItem('ersoft_caja_sesiones') || '[]');
         const updatedSesiones = rawSesiones.map(s => {
@@ -2877,13 +3190,13 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
           if (!isOpen || String(s.sucursalId || '1') !== String(saleData.sucursalId || '1')) return s;
 
           const nextSession = { ...s };
-          if (metodoAdelanto === 'Efectivo') {
+          if (isAdelantoEfectivo || metodoTipo === 'cash') {
             nextSession.efectivoVentas = Number(((Number(s.efectivoVentas) || 0) + adelantoPagadoHoy).toFixed(2));
-          } else if (metodoAdelanto === 'Yape/Plin') {
+          } else if (metodoTipo === 'digital' || metodoAdelanto === 'Yape/Plin') {
             nextSession.yapePlinVentas = Number(((Number(s.yapePlinVentas) || 0) + adelantoPagadoHoy).toFixed(2));
-          } else if (metodoAdelanto === 'Tarjeta') {
+          } else if (metodoTipo === 'pos' || metodoAdelanto === 'Tarjeta') {
             nextSession.tarjetaVentas = Number(((Number(s.tarjetaVentas) || 0) + adelantoPagadoHoy).toFixed(2));
-          } else if (metodoAdelanto === 'Transferencia') {
+          } else if (metodoTipo === 'bank' || metodoAdelanto === 'Transferencia') {
             nextSession.transferenciaVentas = Number(((Number(s.transferenciaVentas) || 0) + adelantoPagadoHoy).toFixed(2));
           }
 
@@ -2898,6 +3211,7 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
             tipo: 'INGRESO_ADELANTO_CREDITO',
             comprobanteId: saleId,
             metodoPago: metodoAdelanto,
+            cuentaFinancieraId: cuentaAdelanto?.id || null,
             monto: adelantoPagadoHoy,
             glosa: `Adelanto de venta a crédito ${saleId} (${metodoAdelanto})`,
           });
@@ -2905,19 +3219,13 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
 
           return nextSession;
         });
-          localStorage.setItem('ersoft_caja_sesiones', JSON.stringify(updatedSesiones));
+        localStorage.setItem('ersoft_caja_sesiones', JSON.stringify(updatedSesiones));
       } catch (e) {
         console.error('Error sumando adelanto a sesión de Caja:', e);
       }
 
-      // 3. Si el adelanto usa un método no-efectivo vinculado a cuenta financiera, registra INGRESO en Tesorería
-      const metodoAdelantoCfg = findMetodoByAdelantoLabel(metodoAdelanto);
-      const cuentaAdelanto = resolveAccountForPaymentMethod(
-        metodoAdelantoCfg,
-        saleData.sucursalId,
-        cuentasFinancieras,
-      );
-      if (cuentaAdelanto) {
+      // 3. RN-07: Solo métodos NO-efectivo generan movimiento en Tesorería en la cuenta financiera elegida
+      if (!isAdelantoEfectivo && cuentaAdelanto) {
         try {
           registrarCobroVentaPOS({
             cuenta_id: cuentaAdelanto.id,
@@ -3024,6 +3332,10 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
       venta_al_credito: saleData.condicion_pago === 'CREDITO' ? (saleData.venta_al_credito || []) : [],
       adelanto_monto: saleData.condicion_pago === 'CREDITO' ? creditSummary.adelantoPagadoHoy : 0,
       adelanto_metodo: saleData.condicion_pago === 'CREDITO' && creditSummary.adelantoPagadoHoy > 0 ? (saleData.adelanto_metodo || 'Efectivo') : null,
+      adelanto_metodo_id: saleData.condicion_pago === 'CREDITO' && creditSummary.adelantoPagadoHoy > 0 ? (saleData.adelanto_metodo_id || null) : null,
+      adelanto_cuenta_id: saleData.condicion_pago === 'CREDITO' && creditSummary.adelantoPagadoHoy > 0 ? (saleData.adelanto_cuenta_id || null) : null,
+      cuenta_destino_id: saleData.condicion_pago === 'CREDITO' && creditSummary.adelantoPagadoHoy > 0 ? (saleData.cuenta_destino_id || saleData.adelanto_cuenta_id || null) : null,
+      pagos: saleData.condicion_pago === 'CREDITO' ? (saleData.pagos || []) : [],
       saldo_pendiente: saleData.condicion_pago === 'CREDITO' ? creditSummary.saldoPendienteCredito : 0,
       modo_facturacion: effectiveMode,
       cliente: saleData?.client || null,
@@ -3122,6 +3434,10 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
         deductStock(saleId);
       }
       savedRef.current = true;
+      clearPosDraft();
+      if (typeof onSaleSaved === 'function') {
+        onSaleSaved();
+      }
       return true;
     } catch (error) { setSaleError(error.message); return false; }
   };
@@ -3231,7 +3547,12 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
 
   const handleFinalizar = () => {
     if (!ticketGenerated) { setWarnNoTicket(true); return; }
-    window.location.replace('/ventas');
+    clearPosDraft();
+    if (typeof onResetSale === 'function') {
+      onResetSale();
+    } else {
+      navigate('/ventas/productos', { replace: true });
+    }
   };
 
   const handleSendWhatsApp = () => {
@@ -3268,14 +3589,6 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
       <div className="text-center px-8 space-y-4 w-full max-w-xs">
         <p className={`text-sm italic ${subTx}`}>Seleccione un medio de pago y confirme la operación</p>
         <div className="text-4xl opacity-40">🙂</div>
-        <Btn
-          type="button"
-          variant="secondary"
-          className="w-full rounded-full mt-2"
-          onClick={handleSaveAsQuoteToCRM}
-        >
-          <FaPaperPlane className="text-xs" /> Guardar como Cotización en CRM
-        </Btn>
       </div>
     );
 
@@ -3339,50 +3652,20 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
               GENERAR TICKET
             </button>
           )}
-
-          {/* Feature 5: Botón secundario "Guardar como Cotización en CRM" junto al botón de emitir comprobante */}
-          <Btn
-            type="button"
-            variant="secondary"
-            className="w-full rounded-full"
-            onClick={handleSaveAsQuoteToCRM}
-          >
-            <FaPaperPlane className="text-xs" /> Guardar como Cotización en CRM
-          </Btn>
         </div>
       </div>
     );
   };
 
+  const adelantoIsCashDisplay =
+    saleData?.adelanto_es_efectivo !== undefined && saleData?.adelanto_es_efectivo !== null
+      ? Boolean(saleData.adelanto_es_efectivo)
+      : (saleData?.adelanto_metodo || 'Efectivo') === 'Efectivo';
+
   return (
     <div className={`flex flex-col flex-1 -m-6 ${pageBg}`}>
       <PageHeader onBack={() => navigate('/principal')} />
       {saleError && <p role="alert" className="px-8 py-3 text-sm text-red-400">{saleError}</p>}
-
-      {crmQuoteFeedback && (
-        <div className="px-6 pt-4">
-          <Card className="border-emerald-500/40 bg-emerald-500/10 space-y-2">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-2 text-emerald-500 font-bold text-sm">
-                <FaCheckCircle />
-                <span>Cotización guardada en CRM (Etapa: COTIZADO)</span>
-              </div>
-              <Badge color="green" size="sm">Seguimiento en Calendario: {crmQuoteFeedback.fechaAlerta}</Badge>
-            </div>
-            <p className={`text-xs ${ds.text}`}>
-              Cliente: <strong>{crmQuoteFeedback.cliente}</strong> · Monto estimado: <strong>S/ {crmQuoteFeedback.total}</strong> · Alerta creada en el Calendario Operativo.
-            </p>
-            <div className="flex gap-2 pt-1">
-              <Btn type="button" size="sm" variant="secondary" onClick={() => navigate('/crm')}>
-                Ver en CRM
-              </Btn>
-              <Btn type="button" size="sm" variant="ghost" onClick={() => navigate('/calendario')}>
-                Ver en Calendario
-              </Btn>
-            </div>
-          </Card>
-        </div>
-      )}
 
       {saleData.condicion_pago === 'CREDITO' && (
         <Card className={`m-6 space-y-4 ${ds.text}`}>
@@ -3391,7 +3674,9 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
               <p className="font-bold text-base">Venta a Crédito · Vence: {saleData.fecha_vencimiento}</p>
               <p className={`text-sm ${ds.muted}`}>
                 {creditSummary.adelantoPagadoHoy > 0
-                  ? `El adelanto de S/ ${creditSummary.adelantoPagadoHoy.toFixed(2)} (${saleData.adelanto_metodo || 'Efectivo'}) ingresará hoy a Caja y se creará una Cuenta por Cobrar en estado PARCIAL por S/ ${creditSummary.saldoPendienteCredito.toFixed(2)}.`
+                  ? adelantoIsCashDisplay
+                    ? `El adelanto de S/ ${creditSummary.adelantoPagadoHoy.toFixed(2)} (${saleData.adelanto_metodo || 'Efectivo'}) ingresará hoy a la Caja activa del turno y se creará una Cuenta por Cobrar en estado PARCIAL por S/ ${creditSummary.saldoPendienteCredito.toFixed(2)}.`
+                    : `El adelanto de S/ ${creditSummary.adelantoPagadoHoy.toFixed(2)} (${saleData.adelanto_metodo}) se abonará en ${saleData.adelanto_cuenta_nombre || 'la cuenta financiera seleccionada'} y se creará una Cuenta por Cobrar en estado PARCIAL por S/ ${creditSummary.saldoPendienteCredito.toFixed(2)}.`
                   : 'Se registrará una Cuenta por Cobrar en estado PENDIENTE por el saldo total. El cobro se registra posteriormente en Rendiciones.'}
               </p>
             </div>
@@ -3408,7 +3693,9 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
             </div>
             <div className="flex justify-between">
               <span className="text-emerald-500 font-semibold">
-                Adelanto Pagado Hoy (entra a Caja{creditSummary.adelantoPagadoHoy > 0 ? ` · ${saleData.adelanto_metodo || 'Efectivo'}` : ''}):
+                Adelanto Pagado Hoy ({adelantoIsCashDisplay
+                  ? `Caja activa${creditSummary.adelantoPagadoHoy > 0 ? ` · ${saleData.adelanto_metodo || 'Efectivo'}` : ''}`
+                  : `${saleData.adelanto_cuenta_nombre || 'Cuenta Financiera'}${creditSummary.adelantoPagadoHoy > 0 ? ` · ${saleData.adelanto_metodo}` : ''}`}):
               </span>
               <span className="font-bold text-emerald-500">S/. {creditSummary.adelantoPagadoHoy.toFixed(2)}</span>
             </div>
@@ -3435,11 +3722,6 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
             <Btn type="button" disabled={ticketGenerated} onClick={openTicket}>
               {ticketGenerated ? 'Cuenta por cobrar registrada' : 'Confirmar venta a crédito'}
             </Btn>
-            {!ticketGenerated && (
-              <Btn type="button" variant="secondary" onClick={handleSaveAsQuoteToCRM}>
-                <FaPaperPlane className="text-xs" /> Guardar como Cotización en CRM
-              </Btn>
-            )}
             {ticketGenerated && <Btn type="button" variant="secondary" onClick={handleFinalizar}>Finalizar</Btn>}
             {!ticketGenerated && <Btn type="button" variant="ghost" onClick={onBack}>Volver a datos del cliente</Btn>}
           </div>
@@ -3670,8 +3952,10 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
 const Ventas = () => {
   const { theme } = useTheme();
   const { user } = useAuth();
+  const { empresa } = useEmpresa();
   const ds = useDS();
   const navigate = useNavigate();
+  const location = useLocation();
   const { isGlobalScope, effectiveSucursalId } = usePermission();
   const { posPreload, limpiarEnvioAPOS } = useCRM();
   const { productos, servicios } = useInventario();
@@ -3683,13 +3967,132 @@ const Ventas = () => {
     refreshFinanzas,
   } = useFinanzas();
 
-  const [preload] = useState(() => posPreload && (isGlobalScope || String(posPreload.sucursalId) === String(effectiveSucursalId)) ? posPreload : null);
-  const [sucursalId, setSucursalId] = useState(() => String(preload?.sucursalId || effectiveSucursalId || getBranches()[0]?.id || '1'));
-  const consumed = useRef(false);
+  const rawIncomingPreload = location.state?.posPreload || posPreload || null;
+  const allowedIncomingPreload =
+    rawIncomingPreload
+    && (isGlobalScope || String(rawIncomingPreload.sucursalId) === String(effectiveSucursalId))
+      ? rawIncomingPreload
+      : null;
+  const incomingPreloadStamp = allowedIncomingPreload
+    ? `${allowedIncomingPreload.oportunidadId || 'crm'}-${allowedIncomingPreload.timestamp || 0}`
+    : null;
 
+  const [initialBoot] = useState(() => {
+    const saved = !allowedIncomingPreload ? loadPosDraft() : null;
+    const validSaved =
+      saved
+      && (isGlobalScope || !saved.sucursalId || String(saved.sucursalId) === String(effectiveSucursalId))
+        ? saved
+        : null;
+    const principalClient = !allowedIncomingPreload ? (location.state?.preloadedClient || null) : null;
+
+    if (allowedIncomingPreload) {
+      return {
+        preload: allowedIncomingPreload,
+        preloadStamp: incomingPreloadStamp,
+        sucursalId: String(allowedIncomingPreload.sucursalId || effectiveSucursalId || getBranches()[0]?.id || '1'),
+        cart: hydratePreloadCart(allowedIncomingPreload.cart, productos, servicios),
+        saleData: null,
+        appliedCodes: [],
+        clientDraft: allowedIncomingPreload.preloadedClient
+          ? { client: allowedIncomingPreload.preloadedClient }
+          : null,
+        lastQuoteSignature: null,
+        lastQuoteInfo: null,
+      };
+    }
+
+    return {
+      preload: validSaved?.crmPreloadInfo || null,
+      preloadStamp: null,
+      sucursalId: String(
+        (isGlobalScope && validSaved?.sucursalId)
+          ? validSaved.sucursalId
+          : (effectiveSucursalId || getBranches()[0]?.id || '1'),
+      ),
+      cart: Array.isArray(validSaved?.cart) ? validSaved.cart : [],
+      saleData: validSaved?.saleData || null,
+      appliedCodes: Array.isArray(validSaved?.appliedCodes) ? validSaved.appliedCodes : [],
+      clientDraft: principalClient
+        ? { client: principalClient }
+        : (validSaved?.clientDraft || null),
+      lastQuoteSignature: validSaved?.lastQuoteSignature || null,
+      lastQuoteInfo: validSaved?.lastQuoteInfo || null,
+    };
+  });
+
+  const [processedPreloadStamp, setProcessedPreloadStamp] = useState(initialBoot.preloadStamp);
+  const [crmPreloadInfo, setCrmPreloadInfo] = useState(initialBoot.preload);
+  const [sucursalId, setSucursalId] = useState(initialBoot.sucursalId);
+  const [appliedCodes, setAppliedCodes] = useState(initialBoot.appliedCodes);
+  const [cart, setCart] = useState(initialBoot.cart);
+  const [saleData, setSaleData] = useState(initialBoot.saleData);
+  const [clientDraft, setClientDraft] = useState(initialBoot.clientDraft);
+  const [lastQuoteSignature, setLastQuoteSignature] = useState(initialBoot.lastQuoteSignature);
+  const [lastQuoteInfo, setLastQuoteInfo] = useState(initialBoot.lastQuoteInfo);
+  const [saleCompleted, setSaleCompleted] = useState(false);
+
+  // If a new CRM posPreload arrives while Ventas is already mounted, hydrate synchronously before guards run
+  if (incomingPreloadStamp && incomingPreloadStamp !== processedPreloadStamp && allowedIncomingPreload) {
+    setProcessedPreloadStamp(incomingPreloadStamp);
+    setCrmPreloadInfo(allowedIncomingPreload);
+    setSucursalId(String(allowedIncomingPreload.sucursalId || effectiveSucursalId || getBranches()[0]?.id || '1'));
+    setCart(hydratePreloadCart(allowedIncomingPreload.cart, productos, servicios));
+    setSaleData(null);
+    setAppliedCodes([]);
+    setClientDraft(allowedIncomingPreload.preloadedClient ? { client: allowedIncomingPreload.preloadedClient } : null);
+    setLastQuoteSignature(null);
+    setLastQuoteInfo(null);
+    setSaleCompleted(false);
+  }
+
+  const consumedStampRef = useRef(null);
   useEffect(() => {
-    if (preload && !consumed.current) { consumed.current = true; limpiarEnvioAPOS(); }
-  }, [preload, limpiarEnvioAPOS]);
+    if (posPreload && incomingPreloadStamp && consumedStampRef.current !== incomingPreloadStamp) {
+      consumedStampRef.current = incomingPreloadStamp;
+      limpiarEnvioAPOS();
+    }
+  }, [posPreload, incomingPreloadStamp, limpiarEnvioAPOS]);
+
+  // Persist active draft in sessionStorage under exact key ersoft_pos_draft_v1
+  useEffect(() => {
+    if (saleCompleted) {
+      clearPosDraft();
+      return;
+    }
+    const hasDraft =
+      hasCartItems(cart)
+      || Boolean(saleData)
+      || Boolean(clientDraft)
+      || appliedCodes.length > 0
+      || Boolean(lastQuoteSignature);
+    if (!hasDraft) {
+      clearPosDraft();
+      return;
+    }
+    savePosDraft({
+      version: 1,
+      sucursalId,
+      cart,
+      saleData,
+      clientDraft,
+      appliedCodes,
+      crmPreloadInfo,
+      lastQuoteSignature,
+      lastQuoteInfo,
+      updatedAt: Date.now(),
+    });
+  }, [
+    saleCompleted,
+    sucursalId,
+    cart,
+    saleData,
+    clientDraft,
+    appliedCodes,
+    crmPreloadInfo,
+    lastQuoteSignature,
+    lastQuoteInfo,
+  ]);
 
   // Synchronize FinanzasContext with localStorage sessions opened/closed in Caja.jsx
   useEffect(() => {
@@ -3699,29 +4102,50 @@ const Ventas = () => {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sucursalId]);
 
-  const [step, setStep] = useState(1); // 1 | 2 | 3
-  const [appliedCodes, setAppliedCodes] = useState([]);
-  const [cart, setCart] = useState(() => (preload?.cart || []).reduce((rows, line) => {
-    const type = line.item._type || (String(line.item.tipo).toUpperCase() === 'SERVICIO' ? 'Servicio' : 'Producto');
-    const source = (type === 'Servicio' ? servicios : productos).find(p => String(p.id) === String(line.item.id) && p.nombre === line.item.nombre);
-    const baseItem = { ...source, ...line.item, precio: line.item.precio, _type: type };
-    const isDec = allowsDecimals(baseItem);
-    const qty = normalizeQty(line.qty, isDec);
-    if (qty <= 0) return rows;
-    const key = baseItem.varianteId ? `${type}-${baseItem.parentProductId || baseItem.id}-var-${baseItem.varianteId}` : `${type}-${baseItem.id}`;
-    const exists = rows.some(row => {
-      const rKey = row.item.varianteId ? `${row.item._type}-${row.item.parentProductId || row.item.id}-var-${row.item.varianteId}` : `${row.item._type}-${row.item.id}`;
-      return rKey === key;
-    });
-    if (exists) {
-      return rows.map(row => {
-        const rKey = row.item.varianteId ? `${row.item._type}-${row.item.parentProductId || row.item.id}-var-${row.item.varianteId}` : `${row.item._type}-${row.item.id}`;
-        return rKey === key ? { ...row, qty: normalizeQty(row.qty + qty, isDec) } : row;
-      });
-    }
-    return [...rows, { cartKey: key, item: baseItem, qty }];
-  }, []));
-  const [saleData, setSaleData] = useState(null);
+  const handleSetCartFromCatalog = (updater) => {
+    setCart((prev) => (typeof updater === 'function' ? updater(prev) : updater));
+    setSaleData(null);
+    setSaleCompleted(false);
+  };
+
+  const handleClearCart = () => {
+    clearPosDraft();
+    setCart([]);
+    setSaleData(null);
+    setAppliedCodes([]);
+    setClientDraft(null);
+    setCrmPreloadInfo(null);
+    setLastQuoteSignature(null);
+    setLastQuoteInfo(null);
+    setSaleCompleted(false);
+  };
+
+  const handleResetAfterSale = () => {
+    handleClearCart();
+    navigate('/ventas/productos', { replace: true });
+  };
+
+  const handleClientDraftChange = React.useCallback((nextDraft) => {
+    setClientDraft((prev) => (JSON.stringify(prev) === JSON.stringify(nextDraft) ? prev : nextDraft));
+  }, []);
+  const handleQuoteRegistered = ({ signature, info }) => {
+    setLastQuoteSignature(signature);
+    setLastQuoteInfo(info);
+  };
+
+  const routeGuard = resolveVentasRouteGuard({
+    pathname: location.pathname,
+    cart,
+    saleData,
+    incomingPreload: allowedIncomingPreload,
+    billingMode: empresa?.modo_facturacion,
+    saleCompleted,
+  });
+
+  // 1. Subrutas raíz (/ventas) o desconocidas (/ventas/*) redirigen siempre a /ventas/productos preservando location.state
+  if (routeGuard.subroute === 'index' || routeGuard.subroute === 'unknown') {
+    return <Navigate to={routeGuard.redirectTo} state={location.state} replace />;
+  }
 
   // Feature 1: Bloqueo Estricto de Ventas sin Caja Abierta o desde Otro Dispositivo
   const activeCaja = typeof getActiveCajaByBranch === 'function' ? getActiveCajaByBranch(sucursalId, user) : null;
@@ -3803,20 +4227,69 @@ const Ventas = () => {
     );
   }
 
+  // 2. Guardias de paso: impide acceder a /ventas/cliente, /ventas/cotizar o /ventas/pagar sin requisitos previos
+  if (!routeGuard.allowed && routeGuard.redirectTo) {
+    return <Navigate to={routeGuard.redirectTo} replace />;
+  }
+
   const sharedProps = {
     theme,
     pageBg: ds.pageBg,
     sucursalId,
     onSucursalChange: setSucursalId,
-    preloadedClient: preload?.preloadedClient,
-    crmPreloadInfo: preload,
+    preloadedClient: crmPreloadInfo?.preloadedClient,
+    crmPreloadInfo,
     appliedCodes,
     setAppliedCodes,
   };
 
-  if (step === 1) return <StepProductos {...sharedProps} cart={cart} setCart={setCart} onNext={() => setStep(2)} />;
-  if (step === 2) return <StepCliente  {...sharedProps} cart={cart} onBack={() => setStep(1)} onNext={data => { setSaleData(data); setStep(3); }} />;
-  if (step === 3) return <StepPago     {...sharedProps} cart={cart} saleData={saleData} onBack={() => setStep(2)} />;
+  if (routeGuard.step === 1) {
+    return (
+      <StepProductos
+        {...sharedProps}
+        cart={cart}
+        setCart={handleSetCartFromCatalog}
+        onClearCart={handleClearCart}
+        onNext={() => navigate('/ventas/cliente')}
+      />
+    );
+  }
+
+  if (routeGuard.step === 2) {
+    return (
+      <StepCliente
+        {...sharedProps}
+        cart={cart}
+        isQuoteRoute={routeGuard.forceQuote}
+        saleData={saleData}
+        clientDraft={clientDraft}
+        onClientDraftChange={handleClientDraftChange}
+        lastQuoteSignature={lastQuoteSignature}
+        lastQuoteInfo={lastQuoteInfo}
+        onQuoteRegistered={handleQuoteRegistered}
+        onBack={() => navigate('/ventas/productos')}
+        onNext={(data) => {
+          setSaleData(data);
+          setSaleCompleted(false);
+          navigate('/ventas/pagar');
+        }}
+      />
+    );
+  }
+
+  if (routeGuard.step === 3) {
+    return (
+      <StepPago
+        {...sharedProps}
+        cart={cart}
+        saleData={saleData}
+        onSaleSaved={() => setSaleCompleted(true)}
+        onResetSale={handleResetAfterSale}
+        onBack={() => navigate('/ventas/cliente')}
+      />
+    );
+  }
+
   return null;
 };
 

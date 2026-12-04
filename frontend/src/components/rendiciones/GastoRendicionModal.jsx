@@ -1,22 +1,29 @@
 import React, { useMemo, useState } from 'react';
 import { useDS } from '../../hooks/useDS';
 import { useAuth } from '../../context/AuthContext';
+import { useEmpresa } from '../../context/EmpresaContext';
 import { useFinanzas } from '../../context/FinanzasContext';
 import { usePermission } from '../../hooks/usePermission';
+import { resolveAccountForPaymentMethod } from '../../utils/treasuryLedger';
 import Card from '../ui/Card';
 import Btn from '../ui/Btn';
 import Input from '../ui/Input';
 import {
-  CATEGORIAS_GASTO, loadSucursales, desglosarIGV, formatPEN, selectCls,
+  CATEGORIAS_GASTO, loadSucursales, desglosarIGV, formatPEN, selectCls, cuentaOptionLabel, sugerirCuentaPorMetodo,
 } from './rendicionesUtils';
 
 /** Formulario de solicitud de rendición de gasto operativo. Nace en PENDIENTE_APROBACION. */
 const GastoRendicionModal = ({ onClose, onSaved, branchId = 'TODAS' }) => {
   const ds = useDS();
   const { user } = useAuth();
+  const { metodosPago } = useEmpresa();
   const { can, effectiveSucursalId } = usePermission();
-  const { crearRendicion } = useFinanzas();
+  const { crearRendicion, getCuentasDisponibles } = useFinanzas();
   const sucursales = useMemo(() => loadSucursales(), []);
+  const metodosTesoreria = useMemo(
+    () => metodosPago.filter((m) => m.activo !== false && m.disponible_en_tesoreria !== false),
+    [metodosPago],
+  );
 
   const [form, setForm] = useState({
     categoria: 'ALQUILER',
@@ -25,9 +32,17 @@ const GastoRendicionModal = ({ onClose, onSaved, branchId = 'TODAS' }) => {
     tiene_credito_fiscal_igv: false,
     comprobante_referencia: '',
     sucursal_id: String(effectiveSucursalId ?? (branchId !== 'TODAS' ? branchId : sucursales[0]?.id ?? '1')),
+    metodo_pago_sugerido_id: '',
+    cuenta_sugerida: '',
     observaciones: '',
   });
   const [errors, setErrors] = useState({});
+
+  const cuentasDisponibles = useMemo(
+    () => getCuentasDisponibles(form.sucursal_id, 'PEN'),
+    [getCuentasDisponibles, form.sucursal_id],
+  );
+  const metodoSugeridoObj = metodosTesoreria.find((m) => String(m.id) === String(form.metodo_pago_sugerido_id)) || null;
 
   const set = (k, v) => { setForm((f) => ({ ...f, [k]: v })); setErrors((e) => ({ ...e, [k]: undefined })); };
   const montoNum = parseFloat(form.monto) || 0;
@@ -44,6 +59,7 @@ const GastoRendicionModal = ({ onClose, onSaved, branchId = 'TODAS' }) => {
     }
     if (Object.keys(errs).length) { setErrors(errs); return; }
 
+    const esCajaActiva = form.cuenta_sugerida === 'CAJA_ACTIVA';
     const nueva = crearRendicion({
       categoria: form.categoria,
       concepto: form.concepto.trim(),
@@ -52,6 +68,9 @@ const GastoRendicionModal = ({ onClose, onSaved, branchId = 'TODAS' }) => {
       comprobante_referencia: form.comprobante_referencia.trim() || 'Sin comprobante',
       usuario_responsable: user?.name || 'Usuario',
       sucursal_id: form.sucursal_id,
+      metodo_pago_sugerido_id: form.metodo_pago_sugerido_id || null,
+      origen_sugerido: form.cuenta_sugerida ? (esCajaActiva ? 'CAJA_ACTIVA' : 'CUENTA_FINANCIERA') : null,
+      cuenta_financiera_sugerida_id: form.cuenta_sugerida && !esCajaActiva ? form.cuenta_sugerida : null,
       observaciones: form.observaciones.trim(),
     });
     onSaved?.(nueva);
@@ -98,6 +117,44 @@ const GastoRendicionModal = ({ onClose, onSaved, branchId = 'TODAS' }) => {
           <Input label="Comprobante de referencia" value={form.comprobante_referencia}
             onChange={(e) => set('comprobante_referencia', e.target.value)}
             placeholder="F001-0001234 (Proveedor SAC)" error={errors.comprobante_referencia} />
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="flex flex-col gap-1">
+              <label className={`text-xs font-semibold uppercase tracking-wider ${ds.muted}`}>Método de pago previsto (opcional)</label>
+              <select
+                value={form.metodo_pago_sugerido_id}
+                onChange={(e) => {
+                  const mId = e.target.value;
+                  const mObj = metodosTesoreria.find((m) => String(m.id) === String(mId)) || null;
+                  let sugerida = '';
+                  if (mObj?.es_efectivo) sugerida = 'CAJA_ACTIVA';
+                  else if (mObj) {
+                    const enrutada = resolveAccountForPaymentMethod(mObj, form.sucursal_id, cuentasDisponibles);
+                    sugerida = enrutada ? String(enrutada.id) : String(sugerirCuentaPorMetodo(mObj.nombre, cuentasDisponibles) || '');
+                  }
+                  setForm((f) => ({ ...f, metodo_pago_sugerido_id: mId, cuenta_sugerida: sugerida }));
+                }}
+                className={selectCls(ds)}
+              >
+                <option value="">Sin especificar</option>
+                {metodosTesoreria.map((m) => <option key={m.id} value={m.id}>{m.nombre}</option>)}
+              </select>
+            </div>
+            <div className="flex flex-col gap-1">
+              <label className={`text-xs font-semibold uppercase tracking-wider ${ds.muted}`}>Cuenta financiera sugerida (opcional)</label>
+              <select
+                value={form.cuenta_sugerida}
+                onChange={(e) => set('cuenta_sugerida', e.target.value)}
+                className={selectCls(ds)}
+              >
+                <option value="">Sin especificar</option>
+                {(!metodoSugeridoObj || metodoSugeridoObj.es_efectivo) && (
+                  <option value="CAJA_ACTIVA">Caja activa del turno (Efectivo)</option>
+                )}
+                {cuentasDisponibles.map((c) => <option key={c.id} value={c.id}>{cuentaOptionLabel(c)}</option>)}
+              </select>
+            </div>
+          </div>
 
           <div className="flex flex-col gap-1">
             <label className={`text-xs font-semibold uppercase tracking-wider ${ds.muted}`}>Sucursal</label>

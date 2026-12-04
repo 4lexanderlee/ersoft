@@ -106,7 +106,7 @@ const BalanceInicialCard = ({ branchId = 'TODAS' }) => {
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {TIPOS.map((def) => (
               <BalanceTipoCard
-                key={def.tipo} def={def} sucursalId={suc.id} puedeEditar={can('tesoreria_balance', 'EDITAR') && def.tipo !== 'INVENTARIO_APERTURA'}
+                key={def.tipo} def={def} sucursalId={suc.id} puedeEditar={can('tesoreria_balance', 'EDITAR')}
                 registros={balancesIniciales.filter((b) => b.tipo === def.tipo && String(b.sucursal_id) === String(suc.id))}
               />
             ))}

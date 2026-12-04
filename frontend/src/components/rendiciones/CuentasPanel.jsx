@@ -22,13 +22,12 @@ const ESTADOS = ['TODOS', 'PENDIENTE', 'PARCIAL', 'PAGADO', 'VENCIDO'];
 
 const resolverCuentaSugeridaTesoreria = (metodoObj, sucursalId, cuentasFinancieras) => {
   if (!metodoObj) return { id: '', esSugerida: false };
+  if (metodoObj.es_efectivo) {
+    return { id: 'CAJA_ACTIVA', esSugerida: true };
+  }
   const enrutada = resolveAccountForPaymentMethod(metodoObj, sucursalId, cuentasFinancieras);
   if (enrutada && cuentasFinancieras.some((c) => String(c.id) === String(enrutada.id))) {
     return { id: String(enrutada.id), esSugerida: true };
-  }
-  if (metodoObj.es_efectivo) {
-    const efectivoSede = cuentasFinancieras.find((c) => c.tipo_cuenta === 'EFECTIVO');
-    if (efectivoSede) return { id: String(efectivoSede.id), esSugerida: true };
   }
   const fallbackId = sugerirCuentaPorMetodo(metodoObj.nombre, cuentasFinancieras);
   return { id: fallbackId ? String(fallbackId) : '', esSugerida: Boolean(fallbackId) };
@@ -84,7 +83,14 @@ const AbonoModal = ({ cuenta, esCobro, cuentasFinancieras, metodosTesoreria, can
     const metodoNombre = selectedMetodoObj?.es_efectivo
       ? 'Efectivo'
       : (selectedMetodoObj?.nombre || 'Efectivo');
-    onConfirm({ monto: valor, metodoPago: metodoNombre, referencia: referencia.trim(), cuentaFinancieraId });
+    const esCajaActiva = cuentaFinancieraId === 'CAJA_ACTIVA';
+    onConfirm({
+      monto: valor,
+      metodoPago: metodoNombre,
+      referencia: referencia.trim(),
+      cuentaFinancieraId: esCajaActiva ? null : cuentaFinancieraId,
+      destinoFondos: esCajaActiva ? 'CAJA_ACTIVA' : 'CUENTA_FINANCIERA',
+    });
   };
 
   const mostrarIndicadorSugerida =
@@ -138,9 +144,12 @@ const AbonoModal = ({ cuenta, esCobro, cuentasFinancieras, metodosTesoreria, can
               className={selectCls(ds)}
             >
               <option value="">Selecciona una cuenta…</option>
+              {selectedMetodoObj?.es_efectivo && (
+                <option value="CAJA_ACTIVA">Caja activa del turno (Efectivo)</option>
+              )}
               {cuentasFinancieras.map((c) => <option key={c.id} value={c.id}>{cuentaOptionLabel(c)}</option>)}
             </select>
-            {cuentasFinancieras.length === 0 && (
+            {cuentasFinancieras.length === 0 && !selectedMetodoObj?.es_efectivo && (
               <p className="text-xs text-amber-500">No hay cuentas financieras activas para esta sucursal. Crea una en la pestaña Cuentas y Bancos.</p>
             )}
           </div>

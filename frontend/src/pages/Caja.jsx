@@ -103,6 +103,7 @@ const Caja = () => {
     assertCanOperatePOS,
     cajaSesiones,
     cuentasCobrarPagar,
+    rendicionesGastos,
     ventas,
     movimientosTesoreria,
     getCuentasDisponibles,
@@ -131,8 +132,10 @@ const Caja = () => {
     && String(c.sucursalId || c.sucursal_id || '1') === String(activeSession.sucursalId)
     && !['ANULADO', 'ANULADA'].includes(String(c.estado).toUpperCase())
   ).reduce((sum, c) => sum + safeNum(c.total), 0) + cuentasCobrarPagar.reduce((sum, account) =>
-    sum + (account.abonos || []).filter(a => a.caja_id === activeSession.id && a.metodo_pago === 'Efectivo')
+    sum + (account.abonos || []).filter(a => a.caja_id === activeSession.id && (a.destino_fondos === 'CAJA_ACTIVA' || a.metodo_pago === 'Efectivo'))
       .reduce((n, a) => n + (account.tipo === 'POR_COBRAR' ? 1 : -1) * safeNum(a.monto), 0), 0)
+    - rendicionesGastos.filter(r => r.estado === 'APROBADO' && r.caja_id === activeSession.id)
+      .reduce((sum, r) => sum + safeNum(r.monto), 0)
     + (activeSession.movimientosCaja || []).filter(m => m.tipo === 'INGRESO_ADELANTO_CREDITO' && m.metodoPago === 'Efectivo').reduce((sum, m) => sum + safeNum(m.monto), 0) : 0;
 
   const [montoApertura, setMontoApertura] = useState('');
