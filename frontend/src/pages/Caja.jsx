@@ -16,11 +16,12 @@ import { cuentaOptionLabel, formatMoneda } from '../components/rendiciones/rendi
 import { useDS } from '../hooks/useDS';
 import {
   FaLockOpen, FaLock, FaHistory, FaCalendarAlt, FaCashRegister,
-  FaTimes, FaCoins, FaFilter, FaSync, FaChevronDown, FaStore, FaUser,
+  FaTimes, FaCoins, FaFilter, FaChevronDown, FaStore, FaUser,
   FaCheckCircle, FaTimesCircle, FaExclamationTriangle,
   FaShieldAlt, FaLaptop, FaNetworkWired, FaUnlock, FaDesktop
 } from 'react-icons/fa';
 import PageHeader from '../components/ui/PageHeader';
+import RefreshButton from '../components/ui/RefreshButton';
 import { logAuditAction } from '../data/simulatedAudit';
 
 /* ─── helpers ─────────────────────────────────────────────────────────────── */
@@ -360,16 +361,7 @@ const Caja = () => {
       <PageHeader
         onBack={() => navigate('/principal')}
         backLabel="Volver al menú"
-        right={
-          <button
-            onClick={loadCajaData}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl border text-sm font-semibold transition-colors
-              ${isDark ? 'border-gray-600 text-gray-300 hover:bg-gray-700' : 'border-gray-300 text-gray-700 hover:bg-gray-100'}`}
-            title="Actualizar datos"
-          >
-            <FaSync size={13} /> Actualizar
-          </button>
-        }
+        right={<RefreshButton onRefresh={loadCajaData} />}
       />
 
       <div className="flex flex-col gap-6 px-6 md:px-10 py-6 max-w-7xl mx-auto w-full pb-12">

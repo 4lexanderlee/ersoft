@@ -6,7 +6,7 @@ import { usePermission } from '../hooks/usePermission';
 import { isOpenCashSession, findCashSession, canUseCashSession } from '../utils/cashSession';
 import { todayLima } from '../utils/businessData';
 import {
-  STORAGE_KEYS, buildSeedLedger, createAccount, updateAccount, applyMovement, applyTransfer,
+  STORAGE_KEYS, buildSeedLedger, createAccount, updateAccount, deleteAccount, applyMovement, applyTransfer,
   toggleConciliacion, calcularLiquidez, totalesPendientes, cuentaAtiendeSucursal,
   calcularEfectivoDepositable, normalizeMetodosPagoList, round2,
 } from '../utils/treasuryLedger';
@@ -553,6 +553,21 @@ export const FinanzasProvider = ({ children }) => {
       datosNuevos: result.cuenta,
     });
     return result.cuenta;
+  };
+
+  const eliminarCuentaFinanciera = (id) => {
+    const current = loadLedger();
+    const existing = current.cuentas.find((c) => String(c.id) === String(id));
+    requireCuentaAccess('CREAR', existing);
+    const result = deleteAccount(current, id);
+    commitLedger(result.state);
+    auditTesoreria({
+      tipoAccion: 'ELIMINAR',
+      sucursalId: result.eliminada.sucursal_id ?? '1',
+      descripcion: `Eliminación de cuenta financiera ${result.eliminada.nombre} (${result.eliminada.tipo_cuenta}) con saldo 0.00 ${result.eliminada.moneda}`,
+      datosPrevios: result.eliminada,
+    });
+    return result.eliminada;
   };
 
   /**
@@ -1299,6 +1314,7 @@ export const FinanzasProvider = ({ children }) => {
         getCuentasDisponibles,
         crearCuentaFinanciera,
         actualizarCuentaFinanciera,
+        eliminarCuentaFinanciera,
         registrarMovimientoTesoreria,
         registrarCobroVentaPOS,
         registrarTransferenciaInterna,

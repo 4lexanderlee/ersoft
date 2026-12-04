@@ -19,7 +19,10 @@ import { useFinanzas } from '../context/FinanzasContext';
 import { usePermission } from '../hooks/usePermission';
 import { useDS } from '../hooks/useDS';
 import { todayLima, getBranches } from '../utils/businessData';
-import { resolveAccountForPaymentMethod } from '../utils/treasuryLedger';
+import {
+  resolveAccountForPaymentMethod,
+  resolveQrForPaymentMethod,
+} from '../utils/treasuryLedger';
 import {
   validateSale,
   validateQuoteForCRM,
@@ -1562,7 +1565,7 @@ const StepCliente = ({
     const igvRate = 18;
     const opGravada = total / (1 + (igvRate / 100));
     const igvMonto = total - opGravada;
-    const saleData = { client: clientForm, saleType, discount, discountAmt, subtotal, total, opGravada, igvMonto, igvRate };
+    const saleData = { client: clientForm, saleType, discount, discountAmt, subtotal, total, opGravada, igvMonto, igvRate, sucursalId };
     const html = buildProformaHTML(empresa, cart, saleData, user?.name || user?.username || 'Vendedor');
     const w = window.open('', '_blank');
     if (w) { w.document.write(html); w.document.close(); }
@@ -2360,9 +2363,9 @@ const buildProformaHTML = (empresa, cart, saleData, vendedor) => {
     const saved = localStorage.getItem('ersoft_metodos_pago');
     if (saved) {
       const metodos = JSON.parse(saved);
-      const dig = metodos.find(m => m.id === 'digital');
-      if (dig && dig.qrPath) {
-        qrSrc = dig.qrPath;
+      const dig = metodos.find(m => m.id === 'digital' || m.tipo === 'digital' || ['YAPE', 'PLIN'].includes(m.codigo));
+      if (dig) {
+        qrSrc = resolveQrForPaymentMethod(dig, saleData?.sucursalId) || '';
       }
     }
   } catch {
@@ -2679,8 +2682,11 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
     const popup = window.open('', '_blank', 'width=600,height=700');
     if (popup) {
       const qrSrc =
-        selectedMetodoObj?.qrPath ||
-        metodosPago.find(m => m.tipo === 'digital' && m.qrPath)?.qrPath ||
+        resolveQrForPaymentMethod(selectedMetodoObj, saleData?.sucursalId) ||
+        metodosPago
+          .filter(m => m.tipo === 'digital' || ['YAPE', 'PLIN'].includes(m.codigo))
+          .map(m => resolveQrForPaymentMethod(m, saleData?.sucursalId))
+          .find(Boolean) ||
         '';
       const totalVal = (saleData?.total || 0).toFixed(2);
       const razonSocial = empresa?.razonSocial || 'ERSOFT';
@@ -3581,13 +3587,21 @@ const StepPago = ({ saleData, cart, onBack, theme, pageBg }) => {
             </button>
 
             <div className="w-64 h-64 rounded-2xl border-4 border-gray-300 flex items-center justify-center overflow-hidden bg-white">
-              {(selectedMetodoObj?.qrPath || metodosPago.find(m => m.tipo === 'digital' && m.qrPath)?.qrPath)
-                ? <img src={selectedMetodoObj?.qrPath || metodosPago.find(m => m.tipo === 'digital' && m.qrPath)?.qrPath} alt="QR pago" className="w-full h-full object-contain" />
-                : <div className="flex flex-col items-center gap-2 text-gray-400">
-                    <span className="text-5xl">📷</span>
-                    <p className="text-xs text-center px-4">Sin QR — adjunta uno desde Métodos de Pago</p>
-                  </div>
-              }
+              {(() => {
+                const modalQrSrc =
+                  resolveQrForPaymentMethod(selectedMetodoObj, saleData?.sucursalId) ||
+                  metodosPago
+                    .filter(m => m.tipo === 'digital' || ['YAPE', 'PLIN'].includes(m.codigo))
+                    .map(m => resolveQrForPaymentMethod(m, saleData?.sucursalId))
+                    .find(Boolean) ||
+                  '';
+                return modalQrSrc
+                  ? <img src={modalQrSrc} alt="QR pago" className="w-full h-full object-contain" />
+                  : <div className="flex flex-col items-center gap-2 text-gray-400">
+                      <span className="text-5xl">📷</span>
+                      <p className="text-xs text-center px-4">Sin QR — adjunta uno desde Métodos de Pago</p>
+                    </div>;
+              })()}
             </div>
 
             <p className={`text-base font-bold ${text}`}>

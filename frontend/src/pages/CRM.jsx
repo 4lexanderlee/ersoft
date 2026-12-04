@@ -6,6 +6,7 @@ import { usePermission } from '../hooks/usePermission';
 import { useDS } from '../hooks/useDS';
 import { getBranches, inBranch, money, pendingContacts, todayLima } from '../utils/businessData';
 import PageHeader from '../components/ui/PageHeader';
+import RefreshButton from '../components/ui/RefreshButton';
 import Card from '../components/ui/Card';
 import Btn from '../components/ui/Btn';
 import Badge from '../components/ui/Badge';
@@ -22,7 +23,7 @@ function CRMContent() {
   const ds = useDS();
   const navigate = useNavigate();
   const { can, isGlobalScope, effectiveSucursalId } = usePermission();
-  const { oportunidades, seguimientos, moverEtapaOportunidad, prepararEnvioAPOS, deleteOportunidad } = useCRM();
+  const { oportunidades, seguimientos, moverEtapaOportunidad, prepararEnvioAPOS, deleteOportunidad, refreshCRM } = useCRM();
   const [view, setView] = useState('board');
   const [tab, setTab] = useState(0);
   const [branch, setBranch] = useState('TODOS');
@@ -58,7 +59,15 @@ function CRMContent() {
     navigate('/ventas');
   };
   return <div className={`flex flex-col min-h-full -m-6 ${ds.pageBg} ${ds.text}`}>
-    <PageHeader onBack={() => navigate('/principal')} right={can('crm', 'CREAR') && <Btn onClick={() => setModal({ lead: null })}>Nueva oportunidad</Btn>} />
+    <PageHeader
+      onBack={() => navigate('/principal')}
+      right={
+        <div className="flex items-center gap-2">
+          <RefreshButton onRefresh={refreshCRM} />
+          {can('crm', 'CREAR') && <Btn onClick={() => setModal({ lead: null })}>Nueva oportunidad</Btn>}
+        </div>
+      }
+    />
     <div className="flex flex-col gap-6 px-6 md:px-10 py-6">
       <h1 className="text-base font-bold uppercase tracking-wider">CRM Comercial</h1>
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">{[

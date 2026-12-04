@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   FaCheckCircle,
@@ -74,6 +74,7 @@ const emptyForm = () => ({
   cci: '',
   proveedor: '',
   qrPath: null,
+  qr_por_sucursal: {},
 });
 
 const getMetodoIcon = (codigo, esEfectivo) => {
@@ -194,7 +195,6 @@ const MetodosPago = () => {
   const [formError, setFormError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [pendingAction, setPendingAction] = useState(null);
-  const qrInputRef = useRef(null);
 
   const openCreateModal = () => {
     if (!canCrear) return;
@@ -218,6 +218,7 @@ const MetodosPago = () => {
       comision_porcentaje: String(metodo.comision_porcentaje ?? 0),
       cuenta_corporativa_id: metodo.cuenta_corporativa_id || '',
       mapeo_sucursales: { ...(metodo.mapeo_sucursales || {}) },
+      qr_por_sucursal: { ...(metodo.qr_por_sucursal || {}) },
     });
     setModalOpen(true);
   };
@@ -238,6 +239,34 @@ const MetodosPago = () => {
     const reader = new FileReader();
     reader.onloadend = () => setForm((prev) => ({ ...prev, qrPath: reader.result }));
     reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleBranchQrUpload = (sucursalId, e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const key = String(sucursalId);
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      setForm((prev) => ({
+        ...prev,
+        qr_por_sucursal: {
+          ...(prev.qr_por_sucursal || {}),
+          [key]: reader.result,
+        },
+      }));
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleBranchQrRemove = (sucursalId) => {
+    const key = String(sucursalId);
+    setForm((prev) => {
+      const nextQrs = { ...(prev.qr_por_sucursal || {}) };
+      delete nextQrs[key];
+      return { ...prev, qr_por_sucursal: nextQrs };
+    });
   };
 
   const handleChangeCodigo = (nuevoCodigo) => {
@@ -391,10 +420,20 @@ const MetodosPago = () => {
               cuentasFinancieras,
             );
             const isDirectMap = Boolean(metodo.mapeo_sucursales?.[String(suc.id)]);
+            const hasBranchQr =
+              ['YAPE', 'PLIN'].includes(metodo.codigo) &&
+              Boolean(metodo.qr_por_sucursal?.[String(suc.id)]);
             return (
               <div key={suc.id} className="flex items-center justify-between gap-2">
                 <span className={ds.muted}>{suc.nombre || suc.nombreComercial}:</span>
-                <span className={`font-semibold text-right ${resolved ? ds.text : 'text-amber-500'}`}>
+                <span className={`font-semibold text-right inline-flex items-center gap-1.5 ${resolved ? ds.text : 'text-amber-500'}`}>
+                  {hasBranchQr && (
+                    <FaQrcode
+                      size={11}
+                      className="text-green-500 shrink-0"
+                      title="Esta sucursal cuenta con QR propio"
+                    />
+                  )}
                   {resolved
                     ? `${resolved.nombre}${!isDirectMap && resolved.es_corporativa ? ' (Respaldo corp.)' : ''}`
                     : 'Sin cuenta'}
@@ -535,11 +574,26 @@ const MetodosPago = () => {
                       </Badge>
                       {metodo.disponible_en_pos && <Badge color="teal">POS</Badge>}
                       {metodo.disponible_en_tesoreria && <Badge color="indigo">Tesorería</Badge>}
-                      {metodo.qrPath && (
-                        <Badge color="green">
-                          <FaQrcode size={10} /> QR Activo
-                        </Badge>
-                      )}
+                      {(() => {
+                        const branchQrCount = ['YAPE', 'PLIN'].includes(metodo.codigo)
+                          ? Object.values(metodo.qr_por_sucursal || {}).filter(Boolean).length
+                          : 0;
+                        if (branchQrCount > 0) {
+                          return (
+                            <Badge color="green">
+                              <FaQrcode size={10} /> {branchQrCount} QR{branchQrCount > 1 ? 's' : ''} por sede
+                            </Badge>
+                          );
+                        }
+                        if (metodo.qrPath) {
+                          return (
+                            <Badge color="green">
+                              <FaQrcode size={10} /> QR Activo
+                            </Badge>
+                          );
+                        }
+                        return null;
+                      })()}
                     </div>
 
                     {/* Detalle de cuenta vinculada */}
@@ -805,11 +859,13 @@ const MetodosPago = () => {
 
                     <div className="space-y-2.5">
                       {sucursales.map((suc) => {
+                        const sucKey = String(suc.id);
                         const opcionesSede = cuentasActivas.filter(
                           (c) =>
-                            String(c.sucursal_id) === String(suc.id) || c.es_corporativa === true,
+                            String(c.sucursal_id) === sucKey || c.es_corporativa === true,
                         );
-                        const valorActual = form.mapeo_sucursales?.[String(suc.id)] || '';
+                        const valorActual = form.mapeo_sucursales?.[sucKey] || '';
+                        const branchQr = isDigitalForm ? form.qr_por_sucursal?.[sucKey] || null : null;
                         return (
                           <div
                             key={suc.id}
@@ -823,22 +879,77 @@ const MetodosPago = () => {
                                 <span className={`text-[11px] ${ds.muted}`}>{suc.ciudad}</span>
                               )}
                             </div>
-                            <div className="sm:col-span-8">
-                              <select
-                                aria-label={`Cuenta para ${suc.nombre || suc.id}`}
-                                value={valorActual}
-                                onChange={(e) =>
-                                  handleBranchAccountChange(suc.id, e.target.value)
-                                }
-                                className={selectCls(ds)}
-                              >
-                                <option value="">Usar respaldo corporativo / Sin asignar</option>
-                                {opcionesSede.map((c) => (
-                                  <option key={c.id} value={c.id}>
-                                    {formatAccountShort(c)}
-                                  </option>
-                                ))}
-                              </select>
+                            <div className={`sm:col-span-8 ${isDigitalForm ? 'flex items-center gap-2' : ''}`}>
+                              <div className="flex-1 min-w-0">
+                                <select
+                                  aria-label={`Cuenta para ${suc.nombre || suc.id}`}
+                                  value={valorActual}
+                                  onChange={(e) =>
+                                    handleBranchAccountChange(suc.id, e.target.value)
+                                  }
+                                  className={selectCls(ds)}
+                                >
+                                  <option value="">Usar respaldo corporativo / Sin asignar</option>
+                                  {opcionesSede.map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                      {formatAccountShort(c)}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              {isDigitalForm && (
+                                <div className="relative shrink-0">
+                                  {branchQr ? (
+                                    <div className="relative group">
+                                      <label
+                                        htmlFor={`branch-qr-input-${sucKey}`}
+                                        title={`Cambiar QR de ${suc.nombre || suc.nombreComercial}`}
+                                        aria-label={`Cambiar QR de ${suc.nombre || suc.id}`}
+                                        className="w-10 h-10 rounded-xl border border-green-500/60 bg-white overflow-hidden flex items-center justify-center hover:border-yellow-500 transition-colors cursor-pointer"
+                                      >
+                                        <img
+                                          src={branchQr}
+                                          alt={`QR ${suc.nombre || suc.id}`}
+                                          className="w-full h-full object-contain p-0.5"
+                                        />
+                                      </label>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleBranchQrRemove(suc.id)}
+                                        title={`Quitar QR de ${suc.nombre || suc.nombreComercial}`}
+                                        aria-label={`Quitar QR de ${suc.nombre || suc.id}`}
+                                        className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-red-500 hover:bg-red-600 text-white flex items-center justify-center shadow cursor-pointer"
+                                      >
+                                        <FaTimes size={8} />
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <label
+                                      htmlFor={`branch-qr-input-${sucKey}`}
+                                      title={`Subir QR desde dispositivo para ${suc.nombre || suc.nombreComercial}`}
+                                      aria-label={`Subir QR para ${suc.nombre || suc.id}`}
+                                      className={`relative w-10 h-10 rounded-xl border border-dashed flex items-center justify-center transition-colors cursor-pointer ${
+                                        ds.isDark
+                                          ? 'border-gray-500 bg-gray-800/70 text-gray-300 hover:border-yellow-500 hover:text-yellow-400'
+                                          : 'border-gray-300 bg-white text-gray-500 hover:border-yellow-500 hover:text-yellow-600'
+                                      }`}
+                                    >
+                                      <FaQrcode size={15} />
+                                      <span className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-yellow-500 text-black flex items-center justify-center shadow">
+                                        <FaUpload size={7} />
+                                      </span>
+                                    </label>
+                                  )}
+                                  <input
+                                    id={`branch-qr-input-${sucKey}`}
+                                    type="file"
+                                    accept="image/*"
+                                    onChange={(e) => handleBranchQrUpload(suc.id, e)}
+                                    className="sr-only"
+                                  />
+                                </div>
+                              )}
                             </div>
                           </div>
                         );
@@ -880,17 +991,28 @@ const MetodosPago = () => {
                     )}
                   </div>
                   <div className="flex flex-col gap-1.5 flex-1 min-w-[200px]">
-                    <span className="text-xs font-bold">Imagen QR para POS / Proformas</span>
+                    <span className="text-xs font-bold">
+                      {form.modo_enrutamiento === 'CUENTA_POR_SUCURSAL'
+                        ? 'Imagen QR de Respaldo (Corporativo)'
+                        : 'Imagen QR para POS / Proformas'}
+                    </span>
+                    {form.modo_enrutamiento === 'CUENTA_POR_SUCURSAL' && (
+                      <span className={`text-[11px] ${ds.muted}`}>
+                        Se muestra en las sedes que no tengan un QR propio asignado arriba.
+                      </span>
+                    )}
                     <div className="flex flex-wrap items-center gap-2">
-                      <Btn
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        leftIcon={<FaUpload size={10} />}
-                        onClick={() => qrInputRef.current?.click()}
+                      <label
+                        htmlFor="metodo-qr-fallback-input"
+                        className={`inline-flex items-center justify-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-full border transition-all duration-150 cursor-pointer select-none ${
+                          ds.isDark
+                            ? 'border-gray-600 text-gray-200 hover:bg-gray-700'
+                            : 'border-gray-300 text-gray-700 hover:bg-gray-100'
+                        }`}
                       >
-                        Subir QR (PNG/JPG)
-                      </Btn>
+                        <FaUpload size={10} />
+                        <span>Subir QR (PNG/JPG)</span>
+                      </label>
                       {form.qrPath && (
                         <Btn
                           type="button"
@@ -903,11 +1025,11 @@ const MetodosPago = () => {
                         </Btn>
                       )}
                       <input
-                        ref={qrInputRef}
+                        id="metodo-qr-fallback-input"
                         type="file"
-                        accept="image/png,image/jpeg"
+                        accept="image/*"
                         onChange={handleQrUpload}
-                        className="hidden"
+                        className="sr-only"
                       />
                     </div>
                   </div>

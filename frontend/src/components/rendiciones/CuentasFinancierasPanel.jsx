@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { FaPlus, FaExchangeAlt, FaUniversity, FaPen } from 'react-icons/fa';
+import { FaPlus, FaExchangeAlt, FaUniversity, FaPen, FaTrash } from 'react-icons/fa';
 import { useDS } from '../../hooks/useDS';
 import { useFinanzas } from '../../context/FinanzasContext';
 import { usePermission } from '../../hooks/usePermission';
@@ -18,12 +18,14 @@ import {
 const CuentasFinancierasPanel = () => {
   const ds = useDS();
   const { can, isGlobalScope, effectiveSucursalId } = usePermission();
-  const { cuentasFinancieras } = useFinanzas();
+  const { cuentasFinancieras, eliminarCuentaFinanciera } = useFinanzas();
   const sucursales = useMemo(() => loadSucursales(), []);
 
   const [sucursalFiltro, setSucursalFiltro] = useState(isGlobalScope ? 'TODAS' : String(effectiveSucursalId ?? ''));
   const [tipoFiltro, setTipoFiltro] = useState('TODOS');
   const [modalCuenta, setModalCuenta] = useState(null); // null | { cuenta?: object }
+  const [cuentaAEliminar, setCuentaAEliminar] = useState(null);
+  const [errorEliminar, setErrorEliminar] = useState('');
   const [showTransferencia, setShowTransferencia] = useState(false);
   const [aviso, setAviso] = useState('');
 
@@ -36,6 +38,18 @@ const CuentasFinancierasPanel = () => {
       || (sucursalFiltro === 'CORPORATIVA' ? c.es_corporativa : String(c.sucursal_id) === sucursalFiltro))
     .filter((c) => tipoFiltro === 'TODOS' || c.tipo_cuenta === tipoFiltro),
   [cuentasFinancieras, isGlobalScope, effectiveSucursalId, sucursalFiltro, tipoFiltro]);
+
+  const handleConfirmDelete = () => {
+    if (!cuentaAEliminar) return;
+    try {
+      eliminarCuentaFinanciera(cuentaAEliminar.id);
+      setAviso(`Cuenta «${cuentaAEliminar.nombre}» eliminada correctamente.`);
+      setCuentaAEliminar(null);
+      setErrorEliminar('');
+    } catch (err) {
+      setErrorEliminar(err.message);
+    }
+  };
 
   return (
     <div className="flex flex-col gap-4">
@@ -97,11 +111,34 @@ const CuentasFinancierasPanel = () => {
                   <Badge color="gray">{c.moneda}</Badge>
                   <Badge color={c.activa ? 'green' : 'red'} dot>{c.activa ? 'Activa' : 'Inactiva'}</Badge>
                 </div>
-                {canCrear && (
-                  <Btn size="sm" variant="ghost" leftIcon={<FaPen size={10} />} onClick={() => { setAviso(''); setModalCuenta({ cuenta: c }); }}>
-                    Editar
-                  </Btn>
-                )}
+                {canCrear && (() => {
+                  const tieneSaldo = Math.abs(Number(c.saldo_actual) || 0) > 0.001;
+                  return (
+                    <div className="flex items-center gap-1">
+                      <Btn size="sm" variant="ghost" leftIcon={<FaPen size={10} />} onClick={() => { setAviso(''); setModalCuenta({ cuenta: c }); }}>
+                        Editar
+                      </Btn>
+                      <button
+                        type="button"
+                        disabled={tieneSaldo}
+                        onClick={() => { setAviso(''); setErrorEliminar(''); setCuentaAEliminar(c); }}
+                        aria-label={`Eliminar cuenta ${c.nombre}`}
+                        title={
+                          tieneSaldo
+                            ? 'Solo se puede eliminar una cuenta con saldo exactamente en 0.00'
+                            : `Eliminar cuenta ${c.nombre}`
+                        }
+                        className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
+                          tieneSaldo
+                            ? 'text-red-500/40 cursor-not-allowed'
+                            : 'text-red-500 hover:bg-red-500/15 hover:text-red-400 cursor-pointer'
+                        }`}
+                      >
+                        <FaTrash size={12} />
+                      </button>
+                    </div>
+                  );
+                })()}
               </div>
             </Card>
           ))}
@@ -113,6 +150,42 @@ const CuentasFinancierasPanel = () => {
       )}
       {showTransferencia && (
         <TransferenciaInternaModal onClose={() => setShowTransferencia(false)} onSuccess={setAviso} />
+      )}
+
+      {cuentaAEliminar && (
+        <div className={`fixed inset-0 ${ds.overlayBg} backdrop-blur-sm flex items-center justify-center z-50 p-4`}>
+          <Card variant="raised" className={`w-full max-w-sm flex flex-col gap-4 ${ds.text}`}>
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-full bg-red-500/15 text-red-500 flex items-center justify-center shrink-0">
+                <FaTrash size={14} />
+              </div>
+              <div>
+                <h3 className="font-bold text-base">Eliminar Cuenta</h3>
+                <p className={`text-xs ${ds.muted}`}>Esta acción no se puede deshacer.</p>
+              </div>
+            </div>
+
+            <p className={`text-sm ${ds.muted}`}>
+              ¿Deseas eliminar la cuenta <strong className={ds.text}>{cuentaAEliminar.nombre}</strong> (saldo actual{' '}
+              <strong className={ds.text}>{formatMoneda(cuentaAEliminar.saldo_actual, cuentaAEliminar.moneda)}</strong>)?
+            </p>
+
+            {errorEliminar && (
+              <p role="alert" className="text-xs font-semibold text-red-400 bg-red-500/10 border border-red-500/25 rounded-xl px-3 py-2">
+                {errorEliminar}
+              </p>
+            )}
+
+            <div className="flex gap-3">
+              <Btn type="button" variant="secondary" fullWidth onClick={() => { setCuentaAEliminar(null); setErrorEliminar(''); }}>
+                Cancelar
+              </Btn>
+              <Btn type="button" variant="danger" fullWidth onClick={handleConfirmDelete}>
+                Eliminar
+              </Btn>
+            </div>
+          </Card>
+        </div>
       )}
     </div>
   );

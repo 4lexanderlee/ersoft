@@ -180,6 +180,27 @@ export const updateAccount = (state, id, patch) => {
   };
 };
 
+/**
+ * Elimina una cuenta financiera únicamente si su saldo actual es exactamente 0.00
+ * (ni positivo ni negativo). Conserva inmutable el historial de movimientos en el Kardex.
+ */
+export const deleteAccount = (state, id) => {
+  const cuenta = findCuenta(state, id);
+  if (!cuenta) throw new Error('La cuenta financiera no existe.');
+  const saldo = round2(cuenta.saldo_actual);
+  if (Math.abs(saldo) > 0.001) {
+    throw new Error(
+      saldo > 0
+        ? `No se puede eliminar "${cuenta.nombre}" porque tiene saldo positivo (${saldo.toFixed(2)} ${cuenta.moneda}). Déjala en 0.00 primero.`
+        : `No se puede eliminar "${cuenta.nombre}" porque tiene saldo negativo (${saldo.toFixed(2)} ${cuenta.moneda}). Regularízala a 0.00 primero.`,
+    );
+  }
+  return {
+    state: { ...state, cuentas: state.cuentas.filter((c) => c.id !== cuenta.id) },
+    eliminada: cuenta,
+  };
+};
+
 /* ─── Movimientos ──────────────────────────────────────────────────────────── */
 
 /**
@@ -364,6 +385,7 @@ export const DEFAULT_METODOS_PAGO = [
     celular: '975 262 030',
     titular: 'Alexander Lee',
     qrPath: null,
+    qr_por_sucursal: {},
     detalles: {},
   },
   {
@@ -455,6 +477,16 @@ export const normalizeMetodoPago = (raw = {}) => {
     });
   }
 
+  const rawQrMap = raw.qr_por_sucursal ?? seedMatch?.qr_por_sucursal ?? {};
+  const cleanQrMap = {};
+  if (!esEfectivo && rawQrMap && typeof rawQrMap === 'object') {
+    Object.entries(rawQrMap).forEach(([sucId, qrData]) => {
+      if (typeof qrData === 'string' && qrData.trim()) {
+        cleanQrMap[String(sucId)] = qrData;
+      }
+    });
+  }
+
   const corpId = esEfectivo
     ? null
     : raw.cuenta_corporativa_id !== undefined
@@ -483,6 +515,7 @@ export const normalizeMetodoPago = (raw = {}) => {
     modo_enrutamiento: modoRaw,
     cuenta_corporativa_id: corpId ? String(corpId) : null,
     mapeo_sucursales: cleanMap,
+    qr_por_sucursal: cleanQrMap,
   };
 };
 
@@ -543,4 +576,22 @@ export const resolveAccountForPaymentMethod = (
   }
 
   return null;
+};
+
+/**
+ * Resuelve la imagen QR correspondiente a un método de billetera electrónica y sucursal.
+ * - En `CUENTA_POR_SUCURSAL`, prioriza `qr_por_sucursal[sucursalId]` y usa `qrPath` como respaldo.
+ * - En otros modos, retorna `qrPath` o `null`.
+ */
+export const resolveQrForPaymentMethod = (metodoPago, sucursalId) => {
+  if (!metodoPago) return null;
+  if (metodoPago.modo_enrutamiento === 'CUENTA_POR_SUCURSAL') {
+    const branchKey =
+      sucursalId !== undefined && sucursalId !== null && sucursalId !== ''
+        ? String(sucursalId)
+        : '';
+    const branchQr = branchKey ? metodoPago.qr_por_sucursal?.[branchKey] : null;
+    if (branchQr) return branchQr;
+  }
+  return metodoPago.qrPath || null;
 };

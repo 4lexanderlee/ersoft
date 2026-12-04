@@ -5,6 +5,7 @@ import { useDS } from '../hooks/useDS';
 import { usePermission } from '../hooks/usePermission';
 import { useInventario } from '../context/InventarioContext';
 import PageHeader from '../components/ui/PageHeader';
+import RefreshButton from '../components/ui/RefreshButton';
 import Card from '../components/ui/Card';
 import Btn from '../components/ui/Btn';
 import Input from '../components/ui/Input';
@@ -78,7 +79,7 @@ export default function Transpasos() {
   if (!permitted) return <EmptyState title="Sin acceso a traspasos" message="Tu rol no permite enviar ni recibir inventario." />;
 
   return <div className={`flex flex-col gap-5 ${ds.text}`}>
-    <PageHeader onBack={() => navigate('/principal')} right={<Btn variant="secondary" onClick={refreshData}>Actualizar</Btn>} />
+    <PageHeader onBack={() => navigate('/principal')} right={<RefreshButton onRefresh={refreshData} />} />
     <div>
       <h1 className="text-2xl font-bold flex items-center gap-3"><FaExchangeAlt className="text-yellow-500" /> Traspasos</h1>
       <p className={`mt-1 text-sm ${ds.muted}`}>Envía y recibe inventario entre sucursales, almacenes y lotes.</p>

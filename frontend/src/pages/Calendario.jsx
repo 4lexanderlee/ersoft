@@ -11,9 +11,10 @@ import { useDS } from '../hooks/useDS';
 import { useAuth } from '../context/AuthContext';
 import {
   FaPlus, FaTimes, FaChevronLeft, FaChevronRight, FaCalendarAlt,
-  FaGlobe, FaStore, FaCheck, FaTrash, FaSync, FaClock,
+  FaGlobe, FaStore, FaCheck, FaTrash, FaClock,
 } from 'react-icons/fa';
 import PageHeader from '../components/ui/PageHeader';
+import RefreshButton from '../components/ui/RefreshButton';
 import Badge from '../components/ui/Badge';
 import { usePermission } from '../hooks/usePermission';
 import { useFinanzas } from '../context/FinanzasContext';
@@ -752,13 +753,7 @@ const Calendario = () => {
         right={
           <div className="flex items-center gap-2">
             {/* Refresh */}
-            <button
-              onClick={loadData}
-              title="Actualizar"
-              className={`p-2.5 rounded-xl border transition-colors ${isDark ? 'border-gray-600 text-gray-400 hover:bg-gray-700 hover:text-white' : 'border-gray-300 text-gray-500 hover:bg-gray-100'}`}
-            >
-              <FaSync size={14} />
-            </button>
+            <RefreshButton onRefresh={loadData} />
             {/* New event */}
             {perm.crear && (
               <button
