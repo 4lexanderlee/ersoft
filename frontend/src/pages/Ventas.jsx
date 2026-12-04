@@ -8,7 +8,7 @@ import { simulatedClients } from '../data/simulatedClients';
 import {
   FaArrowLeft, FaSearch, FaShoppingCart, FaTrash, FaImage,
   FaPlus, FaMinus, FaTimes, FaChevronDown, FaChevronUp,
-  FaLock, FaCashRegister, FaFire, FaLayerGroup, FaCheckCircle,
+  FaLock, FaCashRegister, FaLayerGroup, FaCheckCircle,
 } from 'react-icons/fa';
 import { MdTune } from 'react-icons/md';
 import PageHeader from '../components/ui/PageHeader';
@@ -926,27 +926,8 @@ const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucu
             </div>
           </div>
 
-          {/* Info Bar: Top 25 Mayor Demanda / Resultados limitados a 25 */}
-          <div className="flex items-center justify-between px-6 pb-3 gap-2 flex-wrap">
-            {isSearchAndFilterEmpty ? (
-              <div className="flex items-center gap-2">
-                <Badge color="amber" dot>Top {TOP_DEMAND_LIMIT} Mayor Demanda</Badge>
-                <span className={`text-xs ${ds.muted}`}>
-                  Productos y servicios de alta rotación ({displayedItems.length} de {sortedItems.length})
-                </span>
-              </div>
-            ) : (
-              <div className="flex items-center gap-2">
-                <Badge color="blue" dot>Resultados Filtrados</Badge>
-                <span className={`text-xs ${ds.muted}`}>
-                  Mostrando {displayedItems.length} de {sortedItems.length} registros (máx. {TOP_DEMAND_LIMIT} por página)
-                </span>
-              </div>
-            )}
-          </div>
-
           {/* Product Grid */}
-          <div className="flex-1 overflow-y-auto px-6 pb-20">
+          <div className="flex-1 overflow-y-auto px-6 pt-2 pb-20">
             {displayedItems.length === 0 ? (
               <div className="flex items-center justify-center h-48">
                 <p className={`text-sm ${theme === 'dark' ? 'text-gray-400' : 'text-gray-500'}`}>
@@ -963,7 +944,6 @@ const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucu
                     const qty = isVarProduct ? getParentCartQty(item.id) : getQty(item.id);
                     const maxQty = getMaxQty(item);
                     const isInCart = qty > 0;
-                    const ventasAcum = Number(item.ventas_acumuladas || 0);
 
                     return (
                       <div
@@ -971,12 +951,8 @@ const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucu
                         className={`rounded-2xl border p-4 flex flex-col gap-2 transition-all ${cardBg}
                           ${isInCart ? (theme === 'dark' ? 'border-yellow-500/60' : 'border-yellow-400') : ''}`}
                       >
-                        {/* Subtle High-Rotation + Type/Unit Indicator */}
-                        <div className="flex items-center justify-between gap-1 flex-wrap">
-                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-500 bg-amber-500/10 border border-amber-500/20 rounded-full px-2 py-0.5">
-                            <FaFire size={9} /> Alta rotación · {ventasAcum}
-                          </span>
-                          <div className="flex items-center gap-1">
+                        {(isVarProduct || (item._type === 'Producto' && isDecItem)) && (
+                          <div className="flex items-center justify-end gap-1 flex-wrap">
                             {isVarProduct && (
                               <Badge color="indigo" size="sm">
                                 {item.variantes.length} var.
@@ -988,7 +964,7 @@ const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucu
                               </Badge>
                             )}
                           </div>
-                        </div>
+                        )}
 
                         <p className={`text-xs font-bold uppercase tracking-wide ${isInCart ? 'text-yellow-500' : (theme === 'dark' ? 'text-gray-100' : 'text-gray-800')}`}>
                           {item.nombre}

@@ -78,8 +78,9 @@ export default function Transpasos() {
   }
   if (!permitted) return <EmptyState title="Sin acceso a traspasos" message="Tu rol no permite enviar ni recibir inventario." />;
 
-  return <div className={`flex flex-col gap-5 ${ds.text}`}>
+  return <div className={`flex flex-col min-h-full -m-6 ${ds.pageBg} ${ds.text}`}>
     <PageHeader onBack={() => navigate('/principal')} right={<RefreshButton onRefresh={refreshData} />} />
+    <div className="flex flex-col gap-5 px-6 md:px-10 py-6">
     <div>
       <h1 className="text-2xl font-bold flex items-center gap-3"><FaExchangeAlt className="text-yellow-500" /> Traspasos</h1>
       <p className={`mt-1 text-sm ${ds.muted}`}>Envía y recibe inventario entre sucursales, almacenes y lotes.</p>
@@ -143,5 +144,6 @@ export default function Transpasos() {
         <div className="flex gap-3"><Btn onClick={() => execute({ type: 'ACEPTAR', id: t.id })}>Aceptar recepción</Btn><Btn variant="danger" disabled={!motivos[t.id]?.trim()} onClick={() => execute({ type: 'RECHAZAR', id: t.id, motivo: motivos[t.id] })}>Rechazar</Btn></div>
       </div>}
     </Card>)}
+    </div>
   </div>;
 }

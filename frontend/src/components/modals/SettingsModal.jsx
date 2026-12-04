@@ -58,7 +58,6 @@ const SettingsModal = ({ onClose }) => {
       {/* Empresa Button (wraps hover submenu) - Controlled by RBAC usePermission */}
       {can('empresa', 'VER') && (
         <div
-          className="relative"
           onMouseEnter={() => setShowSubmenu(true)}
           onMouseLeave={() => setShowSubmenu(false)}
         >
@@ -75,20 +74,22 @@ const SettingsModal = ({ onClose }) => {
         </button>
 
         {showSubmenu && (
-          <div className="absolute left-[calc(100%+8px)] top-0 w-60 bg-white rounded-2xl shadow-2xl py-2 z-50 border border-gray-100 animate-in fade-in slide-in-from-left-2 duration-150">
-            {submenuItems.map((sub) => (
-              <button
-                key={sub.label}
-                onClick={() => {
-                  navigate(sub.path);
-                  onClose();
-                }}
-                className="w-full text-left px-5 py-2.5 text-xs text-gray-700 hover:text-gray-900 hover:bg-gray-50 transition-colors font-medium truncate"
-                title={sub.label}
-              >
-                {sub.label}
-              </button>
-            ))}
+          <div className="absolute left-full bottom-0 pl-2 z-50">
+            <div className="w-60 max-h-[calc(100vh-2rem)] overflow-y-auto bg-white rounded-2xl shadow-2xl py-2 border border-gray-100 animate-in fade-in slide-in-from-left-2 duration-150">
+              {submenuItems.map((sub) => (
+                <button
+                  key={sub.label}
+                  onClick={() => {
+                    navigate(sub.path);
+                    onClose();
+                  }}
+                  className="w-full text-left px-5 py-2.5 text-xs text-gray-700 hover:text-gray-900 hover:bg-gray-50 transition-colors font-medium truncate"
+                  title={sub.label}
+                >
+                  {sub.label}
+                </button>
+              ))}
+            </div>
           </div>
         )}
       </div>
