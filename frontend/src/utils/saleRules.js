@@ -32,11 +32,46 @@ export const NUBEFACT_CLIENT_DOC_TYPES = {
   VARIOS: '-',
 };
 
+export const EMPRESA_DOC_LENGTHS = { DNI: 8, CE: 9, RUC: 11 };
+
 export const normalizeBillingMode = (mode) => {
   if (mode === 'SUNAT_BETA') return 'NUBEFACT_DEMO';
   if (mode === 'SUNAT_PRODUCCION') return 'NUBEFACT_PRODUCCION';
   if (['INTERNO_PRE_FORMALIZACION', 'HIBRIDO_MANUAL_SOL', 'NUBEFACT_DEMO', 'NUBEFACT_PRODUCCION'].includes(mode)) return mode;
   return 'INTERNO_PRE_FORMALIZACION';
+};
+
+export const validateEmpresaBillingConfig = ({
+  tipoDocumento = '',
+  ruc = '',
+  modo_facturacion = 'INTERNO_PRE_FORMALIZACION',
+  nubefact_ruta_api = '',
+  nubefact_token = '',
+} = {}) => {
+  const mode = normalizeBillingMode(modo_facturacion);
+  const docType = String(tipoDocumento || '').trim().toUpperCase();
+  const docNum = String(ruc || '').trim();
+  const expectedLen = EMPRESA_DOC_LENGTHS[docType];
+
+  if (!expectedLen) return 'Selecciona un tipo de documento válido (DNI, CE o RUC).';
+  if (!/^\d+$/.test(docNum) || docNum.length !== expectedLen) {
+    return `El ${docType} debe tener exactamente ${expectedLen} dígitos numéricos.`;
+  }
+  if (mode === 'HIBRIDO_MANUAL_SOL' && docType !== 'RUC') {
+    return 'En modo HIBRIDO_MANUAL_SOL la empresa debe contar con RUC (11 dígitos).';
+  }
+  if (['NUBEFACT_DEMO', 'NUBEFACT_PRODUCCION'].includes(mode)) {
+    if (docType !== 'RUC') {
+      return 'Para emitir CPE vía Nubefact la empresa debe contar con RUC (11 dígitos).';
+    }
+    if (!String(nubefact_ruta_api || '').trim()) {
+      return 'La Ruta API de Nubefact es obligatoria para el modo seleccionado.';
+    }
+    if (!String(nubefact_token || '').trim() || String(nubefact_token || '').trim().length < 8) {
+      return 'El Token de Autorización de Nubefact es obligatorio (mínimo 8 caracteres).';
+    }
+  }
+  return '';
 };
 
 export const allowsDecimals = (item) => Boolean(
@@ -150,7 +185,23 @@ export const resolveNubefactClientDocType = (client) => {
   return NUBEFACT_CLIENT_DOC_TYPES[client?.docType] || NUBEFACT_CLIENT_DOC_TYPES.VARIOS;
 };
 
-export const resolveInitialSunatStatus = (saleType, mode) => {
+export const resolveCanalEmision = (saleType, mode) => {
+  const normalizedMode = normalizeBillingMode(mode);
+  if (
+    normalizedMode === 'INTERNO_PRE_FORMALIZACION'
+    || saleType === 'Ticket'
+    || saleType === 'NV01'
+    || !['Factura', 'Boleta'].includes(saleType)
+  ) {
+    return 'INTERNO_NV';
+  }
+  if (normalizedMode === 'HIBRIDO_MANUAL_SOL') {
+    return 'PORTAL_SOL_MANUAL';
+  }
+  return 'NUBEFACT_API';
+};
+
+export const resolveInitialSunatStatus = (saleType, mode, comprobanteExterno = '') => {
   const normalizedMode = normalizeBillingMode(mode);
   if (
     normalizedMode === 'INTERNO_PRE_FORMALIZACION'
@@ -161,7 +212,7 @@ export const resolveInitialSunatStatus = (saleType, mode) => {
     return 'NO_APLICA';
   }
   if (normalizedMode === 'HIBRIDO_MANUAL_SOL') {
-    return 'MANUAL_SOL';
+    return String(comprobanteExterno || '').trim() ? 'EMITIDO_MANUAL_SOL' : 'PENDIENTE_SOL';
   }
   return 'PENDIENTE';
 };
@@ -682,6 +733,9 @@ export const validateSale = ({
   if (!(numericTotal > 0)) return 'El total debe ser mayor a cero.';
 
   const effectiveMode = normalizeBillingMode(mode);
+  if (!['Ticket', 'NV01', 'Boleta', 'Factura', 'Cotizar'].includes(saleType)) {
+    return 'Tipo de comprobante no soportado.';
+  }
   if (effectiveMode === 'INTERNO_PRE_FORMALIZACION' && ['Factura', 'Boleta'].includes(saleType)) {
     return 'El modo interno solo permite Nota de Venta NV01.';
   }

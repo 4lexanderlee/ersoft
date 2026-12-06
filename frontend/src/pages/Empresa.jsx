@@ -42,7 +42,7 @@ export const EmpresaLayout = () => {
 /* ─────────────────────────────────────────────────────────
    VALIDATORS
 ───────────────────────────────────────────────────────── */
-const DOC_LENGTHS = { DNI: 8, RUC: 11 };
+const DOC_LENGTHS = { DNI: 8, CE: 9, RUC: 11 };
 
 const validators = {
   razonSocial:       v => (!v || v.trim().length < 3)   ? 'La razón social debe tener al menos 3 caracteres.' : '',
@@ -119,6 +119,7 @@ function validateAll(form) {
 /* ─────────────────────────────────────────────────────────
    SUB-COMPONENTS
 ───────────────────────────────────────────────────────── */
+// eslint-disable-next-line no-unused-vars
 const SectionTitle = ({ icon: Icon, title, theme }) => (
   <div className={`flex items-center gap-2 mb-4 pb-2 border-b ${theme === 'dark' ? 'border-gray-600 text-white' : 'border-gray-300 text-gray-800'}`}>
     <Icon className="text-yellow-500" />
@@ -187,12 +188,12 @@ const DocField = ({ form, editing, onChange, errors, theme }) => {
 
   const DOC_OPTIONS = [
     { value: 'DNI', label: 'DNI – Persona Natural' },
+    { value: 'CE',  label: 'CE – Carné de Extranjería' },
     { value: 'RUC', label: 'RUC – Registro Único de Contribuyentes' },
   ];
 
   // display label for view mode
   const docOption = DOC_OPTIONS.find(o => o.value === form.tipoDocumento);
-  const docLabel  = docOption ? `[${docOption.value}] ${form.ruc || '—'}` : (form.ruc || '—');
 
   return (
     <div className="flex flex-col gap-2 md:col-span-2">
@@ -228,11 +229,11 @@ const DocField = ({ form, editing, onChange, errors, theme }) => {
                 onChange({ target: { name: 'ruc', value: clean } });
               }}
               placeholder={
-                form.tipoDocumento === 'DNI' ? '8 dígitos'
-                  : form.tipoDocumento === 'RUC' ? '11 dígitos'
+                DOC_LENGTHS[form.tipoDocumento]
+                  ? `${DOC_LENGTHS[form.tipoDocumento]} dígitos`
                   : 'Número de documento'
               }
-              maxLength={form.tipoDocumento === 'DNI' ? 8 : 11}
+              maxLength={DOC_LENGTHS[form.tipoDocumento] || 11}
               className={`flex-1 ${inputBase} ${errors.ruc ? inputErr : inputOk}`}
             />
           </div>
@@ -336,8 +337,7 @@ const PasswordModal = ({ onConfirm, onCancel, theme }) => {
    MAIN PAGE
 ───────────────────────────────────────────────────────── */
 const Empresa = () => {
-  const { theme }                = useTheme();
-  const { user }                 = useAuth();
+  const { theme }                  = useTheme();
   const { empresa, updateEmpresa } = useEmpresa();
   const navigate                 = useNavigate();
 
@@ -354,7 +354,6 @@ const Empresa = () => {
   const pageBg    = theme === 'dark' ? 'bg-[#313b48]' : 'bg-[#d6d0d4]';
   const cardBg    = theme === 'dark' ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200';
   const labelCls  = theme === 'dark' ? 'text-gray-400' : 'text-gray-500';
-  const valueCls  = theme === 'dark' ? 'text-gray-100' : 'text-gray-900';
 
   /* ── handlers ── */
   const handleChange = e => {

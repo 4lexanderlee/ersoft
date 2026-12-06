@@ -18,10 +18,11 @@ import { logAuditAction } from '../../data/simulatedAudit';
 /* ─────────────────────────────────────────────────────────
    CONSTANTS & NORMALIZER (Nubefact API JSON V1)
    ───────────────────────────────────────────────────────── */
-const DOC_LENGTHS = { DNI: 8, RUC: 11 };
+const DOC_LENGTHS = { DNI: 8, CE: 9, RUC: 11 };
 
 const BILLING_MODES = [
   { value: 'INTERNO_PRE_FORMALIZACION', label: 'INTERNO_PRE_FORMALIZACION · Nota de Venta (NV01)' },
+  { value: 'HIBRIDO_MANUAL_SOL',        label: 'HIBRIDO_MANUAL_SOL · Notas de Venta + Portal SOL Manual (Costo S/ 0)' },
   { value: 'NUBEFACT_DEMO',             label: 'NUBEFACT_DEMO · Entorno Demo / Pruebas PSE' },
   { value: 'NUBEFACT_PRODUCCION',       label: 'NUBEFACT_PRODUCCION · Producción Oficial SUNAT' },
 ];
@@ -35,7 +36,7 @@ const PDF_FORMATS = [
 const normalizeBillingMode = (mode) => {
   if (mode === 'SUNAT_BETA') return 'NUBEFACT_DEMO';
   if (mode === 'SUNAT_PRODUCCION') return 'NUBEFACT_PRODUCCION';
-  if (['INTERNO_PRE_FORMALIZACION', 'NUBEFACT_DEMO', 'NUBEFACT_PRODUCCION'].includes(mode)) return mode;
+  if (['INTERNO_PRE_FORMALIZACION', 'HIBRIDO_MANUAL_SOL', 'NUBEFACT_DEMO', 'NUBEFACT_PRODUCCION'].includes(mode)) return mode;
   return 'INTERNO_PRE_FORMALIZACION';
 };
 
@@ -165,6 +166,9 @@ function validateAll(form) {
   const tokenMsg = validators.nubefact_token(form.nubefact_token, form);
   if (tokenMsg) errs.nubefact_token = tokenMsg;
 
+  if (form.modo_facturacion === 'HIBRIDO_MANUAL_SOL' && form.tipoDocumento !== 'RUC') {
+    errs.tipoDocumento = 'En modo HIBRIDO_MANUAL_SOL la empresa debe estar identificada con RUC (11 dígitos) para emitir en SUNAT Portal SOL.';
+  }
   if (['NUBEFACT_DEMO', 'NUBEFACT_PRODUCCION'].includes(form.modo_facturacion) && form.tipoDocumento !== 'RUC') {
     errs.tipoDocumento = 'Para emitir CPE vía Nubefact la empresa debe estar identificada con RUC (11 dígitos).';
   }
@@ -220,6 +224,7 @@ const Field = ({
 const DocField = ({ form, editing, onChange, errors, ds }) => {
   const DOC_OPTIONS = [
     { value: 'DNI', label: 'DNI – Persona Natural' },
+    { value: 'CE',  label: 'CE – Carné de Extranjería' },
     { value: 'RUC', label: 'RUC – Registro Único de Contribuyentes' },
   ];
 
@@ -262,11 +267,11 @@ const DocField = ({ form, editing, onChange, errors, ds }) => {
                   onChange({ target: { name: 'ruc', value: clean } });
                 }}
                 placeholder={
-                  form.tipoDocumento === 'DNI' ? '8 dígitos'
-                    : form.tipoDocumento === 'RUC' ? '11 dígitos'
+                  DOC_LENGTHS[form.tipoDocumento]
+                    ? `${DOC_LENGTHS[form.tipoDocumento]} dígitos`
                     : 'Número de documento'
                 }
-                maxLength={form.tipoDocumento === 'DNI' ? 8 : 11}
+                maxLength={DOC_LENGTHS[form.tipoDocumento] || 11}
                 className={errors.ruc ? 'border-red-500 focus:border-red-500' : ''}
               />
             </div>
@@ -406,23 +411,30 @@ const DatosUbi = () => {
 
   const handleChange = e => {
     const { name, value } = e.target;
-    const nextForm = { ...form, [name]: value };
+    const nextForm = name === 'tipoDocumento' && DOC_LENGTHS[value]
+      ? { ...form, [name]: value, ruc: String(form.ruc || '').slice(0, DOC_LENGTHS[value]) }
+      : { ...form, [name]: value };
     setForm(nextForm);
     const fn = validators[name];
     if (fn) {
       const msg = fn(value, nextForm);
-      setErrors(prev => ({ ...prev, [name]: msg }));
+      setErrors(prev => ({
+        ...prev,
+        [name]: msg,
+        ...(name === 'tipoDocumento' ? { ruc: validators.ruc(nextForm.ruc, nextForm) } : {}),
+      }));
     }
   };
 
   const handleBillingModeChange = e => {
     const nextMode = e.target.value;
     const nextForm = { ...form, modo_facturacion: nextMode };
+    const isNubefact = ['NUBEFACT_DEMO', 'NUBEFACT_PRODUCCION'].includes(nextMode);
     setForm(nextForm);
     setErrors(prev => ({
       ...prev,
-      nubefact_ruta_api: nextMode === 'INTERNO_PRE_FORMALIZACION' ? '' : prev.nubefact_ruta_api,
-      nubefact_token: nextMode === 'INTERNO_PRE_FORMALIZACION' ? '' : prev.nubefact_token,
+      nubefact_ruta_api: !isNubefact ? '' : prev.nubefact_ruta_api,
+      nubefact_token: !isNubefact ? '' : prev.nubefact_token,
       tipoDocumento: nextMode === 'INTERNO_PRE_FORMALIZACION' ? '' : prev.tipoDocumento,
     }));
   };
@@ -517,7 +529,9 @@ const DatosUbi = () => {
     ? { color: 'green', label: 'Nubefact Producción' }
     : form.modo_facturacion === 'NUBEFACT_DEMO'
       ? { color: 'blue', label: 'Nubefact Demo' }
-      : { color: 'amber', label: 'Interno · NV01' };
+      : form.modo_facturacion === 'HIBRIDO_MANUAL_SOL'
+        ? { color: 'teal', label: 'Híbrido · Portal SOL (S/ 0)' }
+        : { color: 'amber', label: 'Interno · NV01' };
 
   return (
     <div className={`flex flex-col h-full -m-6 ${ds.pageBg}`}>
@@ -756,7 +770,13 @@ const DatosUbi = () => {
 
           {form.modo_facturacion === 'INTERNO_PRE_FORMALIZACION' && (
             <div className={`rounded-xl border px-4 py-2.5 text-xs ${ds.cardFlat} ${ds.muted}`}>
-              En modo <strong className={ds.text}>INTERNO_PRE_FORMALIZACION</strong> solo se emiten Notas de Venta internas (<strong className={ds.text}>NV01</strong>) con estado SUNAT <strong className={ds.text}>NO_APLICA</strong>, sin enviar peticiones externas a Nubefact.
+              En modo <strong className={ds.text}>INTERNO_PRE_FORMALIZACION</strong> solo se emiten Notas de Venta internas (<strong className={ds.text}>NV01</strong>) con estado SUNAT <strong className={ds.text}>NO_APLICA</strong>, permitiendo identificar la empresa con DNI, CE o RUC sin credenciales Nubefact.
+            </div>
+          )}
+
+          {form.modo_facturacion === 'HIBRIDO_MANUAL_SOL' && (
+            <div className={`rounded-xl border px-4 py-2.5 text-xs ${ds.cardFlat} ${ds.muted}`}>
+              En modo <strong className={ds.text}>HIBRIDO_MANUAL_SOL</strong> (costo PSE S/ 0) se emiten Notas de Venta (<strong className={ds.text}>NV01</strong>) y se registran manualmente Boletas (<strong className={ds.text}>EB01</strong>) y Facturas (<strong className={ds.text}>E001</strong>) generadas gratis en SUNAT Portal SOL, sin exigir Ruta ni Token de Nubefact.
             </div>
           )}
         </Card>

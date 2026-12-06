@@ -8,7 +8,7 @@ import { usePermission } from '../hooks/usePermission';
 import { logAuditAction } from '../data/simulatedAudit';
 import {
   FaBan, FaFilter, FaFileInvoiceDollar, FaTrash, FaCheckSquare,
-  FaFilePdf, FaFileCode, FaCheckCircle, FaSyncAlt, FaTimes,
+  FaFilePdf, FaFileCode, FaCheckCircle, FaSyncAlt, FaTimes, FaLink,
 } from 'react-icons/fa';
 import { MdCalendarToday } from 'react-icons/md';
 import PageHeader from '../components/ui/PageHeader';
@@ -39,18 +39,26 @@ const resolveSunatStatus = (record) => {
   if (record?.estado === 'Anulado' || record?.estado_sunat === 'ANULADO') {
     return 'ANULADO';
   }
-  if (['NO_APLICA', 'PENDIENTE', 'ACEPTADO', 'ANULADO'].includes(record?.estado_sunat)) {
+  if (['NO_APLICA', 'PENDIENTE', 'ACEPTADO', 'ANULADO', 'EMITIDO_MANUAL_SOL', 'PENDIENTE_SOL'].includes(record?.estado_sunat)) {
     return record.estado_sunat;
+  }
+  if (
+    record?.canal_emision === 'PORTAL_SOL_MANUAL'
+    || (record?.modo_facturacion === 'HIBRIDO_MANUAL_SOL' && ['Factura', 'Boleta'].includes(record?.tipo))
+  ) {
+    return record?.comprobante_externo_sunat ? 'EMITIDO_MANUAL_SOL' : 'PENDIENTE_SOL';
   }
   if (isInternalVoucher(record)) return 'NO_APLICA';
   return 'PENDIENTE';
 };
 
 const SUNAT_BADGE_CONFIG = {
-  NO_APLICA: { color: 'gray', dot: false, label: 'SUNAT: NO_APLICA' },
-  PENDIENTE: { color: 'amber', dot: true, label: 'SUNAT: PENDIENTE' },
-  ACEPTADO:  { color: 'green', dot: true, label: 'SUNAT: ACEPTADO' },
-  ANULADO:   { color: 'red',   dot: true, label: 'SUNAT: ANULADO' },
+  NO_APLICA:          { color: 'gray',  dot: false, label: 'SUNAT: NO_APLICA' },
+  PENDIENTE_SOL:      { color: 'amber', dot: true,  label: 'SUNAT: PENDIENTE_SOL' },
+  EMITIDO_MANUAL_SOL: { color: 'teal',  dot: true,  label: 'SUNAT: EMITIDO_MANUAL_SOL' },
+  PENDIENTE:          { color: 'amber', dot: true,  label: 'SUNAT: PENDIENTE' },
+  ACEPTADO:           { color: 'green', dot: true,  label: 'SUNAT: ACEPTADO' },
+  ANULADO:            { color: 'red',   dot: true,  label: 'SUNAT: ANULADO' },
 };
 
 const escapeXml = (str) => String(str ?? '')
@@ -234,6 +242,7 @@ const buildTicketHTMLFromRecord = (record, defaultFormat = 'TICKET') => {
     <div class="divider"></div>
     <p class="center"><strong>N° Comprobante:</strong> ${escapeXml(id)} · <strong>Formato:</strong> ${pdfFormat}</p>
     <p><strong>Comprobante:</strong> ${escapeXml(tipo)} · <strong>Estado SUNAT:</strong> ${sunatStatus}</p>
+    ${record?.comprobante_externo_sunat ? `<p><strong>N° Portal SOL:</strong> ${escapeXml(record.comprobante_externo_sunat)}</p>` : ''}
     <p><strong>Fecha:</strong> ${date}</p>
     <p><strong>Atención:</strong> ${escapeXml(vendedor || 'Vendedor')}</p>
     <p><strong>Cliente:</strong> ${escapeXml(clientName)}</p>
@@ -303,7 +312,7 @@ const buildReporteHTML = (records, empresa) => {
 
 const TIPOS         = ['Todos', 'Ticket', 'Boleta', 'Factura', 'Cotizar'];
 const ESTADOS       = ['Todos', 'Activo', 'Anulado'];
-const ESTADOS_SUNAT = ['Todos', 'NO_APLICA', 'PENDIENTE', 'ACEPTADO', 'ANULADO'];
+const ESTADOS_SUNAT = ['Todos', 'NO_APLICA', 'PENDIENTE_SOL', 'EMITIDO_MANUAL_SOL', 'PENDIENTE', 'ACEPTADO', 'ANULADO'];
 const METODOS_PAGO  = ['Todos', 'Billetera electrónica', 'Transferencia / CCI', 'Efectivo', 'POS', 'Crédito'];
 
 /* ─── TBF Page ─── */
@@ -316,6 +325,7 @@ const TBF = () => {
   const ds = useDS();
 
   const canViewTbf = can('tbf', 'VER');
+  const canEditTbf = can('tbf', 'EDITAR');
   const canAnularComprobante = can('tbf', 'ANULAR');
   const userSucursalId = effectiveSucursalId ?? user?.sucursalId ?? user?.sucursal_id ?? '1';
 
@@ -343,6 +353,11 @@ const TBF = () => {
   const [anulMotivo,   setAnulMotivo]       = useState('');
   const [anulPwd,      setAnulPwd]          = useState('');
   const [anulError,    setAnulError]        = useState('');
+
+  // Modal Vincular N° Comprobante Portal SOL (`PORTAL_SOL_MANUAL`)
+  const [solTarget,    setSolTarget]        = useState(null);
+  const [solNumber,    setSolNumber]        = useState('');
+  const [solError,     setSolError]         = useState('');
 
   // Feedback banner para acciones Nubefact (consultar estado, descargas XML/CDR, anulaciones)
   const [actionNotice, setActionNotice]     = useState(null);
@@ -510,6 +525,76 @@ const TBF = () => {
       color: 'green',
       text: `Consulta Nubefact (consultar_comprobante) · ${desc} · Hash: ${hash}`,
     });
+  };
+
+  const openSolModal = (record) => {
+    if (!canEditTbf) return;
+    setSolTarget(record);
+    setSolNumber(record.comprobante_externo_sunat || '');
+    setSolError('');
+  };
+
+  const closeSolModal = () => {
+    setSolTarget(null);
+    setSolNumber('');
+    setSolError('');
+  };
+
+  const handleVincularSol = (e) => {
+    if (e) e.preventDefault();
+    if (!canEditTbf || !solTarget) return;
+    const cleanNum = solNumber.trim().toUpperCase();
+    if (!cleanNum) {
+      setSolError('Ingresa el N° de comprobante emitido en SUNAT Portal SOL (ej. E001-000015 o EB01-000012).');
+      return;
+    }
+    if (!/^[A-Z0-9]{4}-\d{1,10}$/.test(cleanNum)) {
+      setSolError('Usa el formato Serie-Correlativo de SUNAT Portal SOL (ej. E001-000015 o EB01-000012).');
+      return;
+    }
+
+    const record = comprobantes.find(c => c.id === solTarget.id);
+    if (!record || record.estado === 'Anulado') {
+      closeSolModal();
+      return;
+    }
+
+    const prevSunat = resolveSunatStatus(record);
+    const prevExt = record.comprobante_externo_sunat || null;
+    const updated = comprobantes.map(c => (
+      c.id === record.id
+        ? {
+            ...c,
+            canal_emision: 'PORTAL_SOL_MANUAL',
+            comprobante_externo_sunat: cleanNum,
+            estado_sunat: 'EMITIDO_MANUAL_SOL',
+            sunat_description: `Emitido en SUNAT Portal SOL (${cleanNum})`,
+          }
+        : c
+    ));
+    persistComprobantes(updated);
+
+    logAuditAction({
+      usuario: user?.name || user?.username || 'Usuario',
+      sucursalId: record.sucursalId || userSucursalId,
+      modulo: 'TBF',
+      tipoAccion: 'EDITAR',
+      descripcion: `Vinculación de N° Portal SOL (${cleanNum}) al comprobante ${record.id} (${record.tipo})`,
+      datosPrevios: {
+        estado_sunat: prevSunat,
+        comprobante_externo_sunat: prevExt,
+      },
+      datosNuevos: {
+        estado_sunat: 'EMITIDO_MANUAL_SOL',
+        comprobante_externo_sunat: cleanNum,
+      },
+    });
+
+    setActionNotice({
+      color: 'teal',
+      text: `Comprobante ${record.id} vinculado a SUNAT Portal SOL (${cleanNum}) · Estado: EMITIDO_MANUAL_SOL.`,
+    });
+    closeSolModal();
   };
 
   const openAnulModal = (record) => {
@@ -838,7 +923,13 @@ const TBF = () => {
             const sunatStatus = resolveSunatStatus(record);
             const sunatBadge = SUNAT_BADGE_CONFIG[sunatStatus] || SUNAT_BADGE_CONFIG.PENDIENTE;
             const anulado = record.estado === 'Anulado' || sunatStatus === 'ANULADO';
-            const isCpe = sunatStatus !== 'NO_APLICA' && ['Factura', 'Boleta'].includes(record.tipo);
+            const isPortalSolManual =
+              record.canal_emision === 'PORTAL_SOL_MANUAL'
+              || ['PENDIENTE_SOL', 'EMITIDO_MANUAL_SOL'].includes(sunatStatus);
+            const isCpe =
+              sunatStatus !== 'NO_APLICA'
+              && !isPortalSolManual
+              && ['Factura', 'Boleta'].includes(record.tipo);
             const isSelected = selectedIds.includes(record.id);
             const clientName = record.cliente
               ? `${record.cliente.nombre || ''} ${record.cliente.apellidos || ''}`.trim()
@@ -876,7 +967,9 @@ const TBF = () => {
                       {anulado ? 'Anulado' : record.estado}
                     </Badge>
                     <Badge color={sunatBadge.color} dot={sunatBadge.dot}>
-                      {sunatBadge.label}
+                      {sunatStatus === 'EMITIDO_MANUAL_SOL' && record.comprobante_externo_sunat
+                        ? `EMITIDO_MANUAL_SOL · ${record.comprobante_externo_sunat}`
+                        : sunatBadge.label}
                     </Badge>
                     {record.condicion_pago === 'CREDITO' && (
                       <Badge color="indigo">
@@ -889,6 +982,11 @@ const TBF = () => {
                   <div className={`flex flex-wrap gap-x-4 gap-y-1 text-xs mt-1 ${ds.muted}`}>
                     <span>{clientName}</span>
                     <span>Doc: {record.cliente?.documento || '—'}</span>
+                    {record.comprobante_externo_sunat && (
+                      <span className="text-teal-500 font-semibold">
+                        Portal SOL: {record.comprobante_externo_sunat}
+                      </span>
+                    )}
                     <span>{fmtDate(record.fecha)}</span>
                     <span className={`font-bold ${ds.text}`}>S/. {(record.total || 0).toFixed(2)}</span>
                     {record.motivo_anulacion && (
@@ -902,6 +1000,18 @@ const TBF = () => {
                 {/* Acciones CPE Nubefact — ocultas en modo selección */}
                 {!selectMode && (
                   <div className="flex items-center gap-1.5 flex-wrap justify-end shrink-0">
+                    {isPortalSolManual && !anulado && canEditTbf && (
+                      <Btn
+                        variant="secondary"
+                        size="sm"
+                        leftIcon={<FaLink size={11} className="text-teal-500" />}
+                        onClick={() => openSolModal(record)}
+                        title="Vincular o actualizar N° de comprobante emitido en SUNAT Portal SOL"
+                      >
+                        Vincular N° SOL
+                      </Btn>
+                    )}
+
                     {canViewTbf && (
                       <>
                         <Btn
@@ -998,6 +1108,48 @@ const TBF = () => {
           GENERAR REPORTE
         </Btn>
       </div>
+
+      {/* ── Modal Vincular N° Comprobante Portal SOL (`PORTAL_SOL_MANUAL`) ── */}
+      {solTarget && (
+        <div className={`fixed inset-0 ${ds.overlayBg} backdrop-blur-sm flex items-center justify-center z-50 p-6`}>
+          <form onSubmit={handleVincularSol} noValidate className="w-full max-w-md">
+            <Card variant="raised" padding="lg" className="flex flex-col gap-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <FaLink className="text-teal-500 shrink-0" size={16} />
+                  <h3 className={`font-bold text-base ${ds.text}`}>Vincular N° Portal SOL ({solTarget.id})</h3>
+                </div>
+                <Badge color="teal">PORTAL_SOL_MANUAL</Badge>
+              </div>
+
+              <p className={`text-xs leading-relaxed ${ds.muted}`}>
+                Registra o actualiza el número oficial de {solTarget.tipo} emitido gratuitamente en <strong className={ds.text}>SUNAT Portal SOL</strong>. El estado SUNAT pasará a <strong className={ds.text}>EMITIDO_MANUAL_SOL</strong>.
+              </p>
+
+              <Input
+                filled
+                autoFocus
+                label="N° Comprobante Portal SOL *"
+                aria-label="N° Comprobante Portal SOL"
+                placeholder={solTarget.tipo === 'Factura' ? 'Ej. E001-000015' : 'Ej. EB01-000012'}
+                maxLength={24}
+                value={solNumber}
+                onChange={e => { setSolNumber(e.target.value.toUpperCase()); setSolError(''); }}
+                error={solError}
+              />
+
+              <div className="flex gap-3 pt-1">
+                <Btn type="button" variant="secondary" fullWidth onClick={closeSolModal}>
+                  Cancelar
+                </Btn>
+                <Btn type="submit" variant="primary" fullWidth>
+                  Guardar N° SOL
+                </Btn>
+              </div>
+            </Card>
+          </form>
+        </div>
+      )}
 
       {/* ── Modal Anular Comprobante (`generar_anulacion` Nubefact: motivo obligatorio <= 100 chars) ── */}
       {anulTarget && (

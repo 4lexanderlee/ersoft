@@ -41,6 +41,7 @@ import {
   calcCartTotals,
   normalizeBillingMode,
   resolveNubefactClientDocType,
+  resolveCanalEmision,
   resolveInitialSunatStatus,
   formatDateToNubefact,
   nubefactDateToIso,
@@ -1469,6 +1470,9 @@ const StepCliente = ({
     const candidate = clientDraft?.rawSaleType || persistedSaleData?.saleType;
     return candidate && candidate !== 'Cotizar' ? candidate : 'Ticket';
   });
+  const [comprobanteExternoSunat, setComprobanteExternoSunat] = useState(
+    () => clientDraft?.comprobanteExternoSunat || persistedSaleData?.comprobante_externo_sunat || '',
+  );
   const [discountCode, setDiscountCode] = useState('');
   const [localCodes, setLocalCodes] = useState([]);
   const appliedCodes = externalCodes ?? localCodes;
@@ -1516,6 +1520,7 @@ const StepCliente = ({
       client,
       clientForm,
       rawSaleType,
+      comprobanteExternoSunat,
       condicionPago,
       fechaVencimiento,
       numCuotas,
@@ -1533,6 +1538,7 @@ const StepCliente = ({
     client,
     clientForm,
     rawSaleType,
+    comprobanteExternoSunat,
     condicionPago,
     fechaVencimiento,
     numCuotas,
@@ -1735,6 +1741,7 @@ const StepCliente = ({
 
   const availableSaleTypes = SALE_TYPES.filter(type => {
     if (billingMode === 'INTERNO_PRE_FORMALIZACION') return ['Ticket', 'Cotizar'].includes(type);
+    if (billingMode === 'HIBRIDO_MANUAL_SOL') return ['Ticket', 'Boleta', 'Factura', 'Cotizar'].includes(type);
     if (type === 'Cotizar') return true;
     if (type === 'Ticket') return ['DNI', 'CE', 'RUC', '-'].includes(docType);
     if (type === 'Boleta') return isRusRucEmpresa;
@@ -2007,6 +2014,10 @@ const StepCliente = ({
           ]
         : [],
       saldo_pendiente: condicionPago === 'CREDITO' ? creditSummary.saldoPendienteCredito : 0,
+      comprobante_externo_sunat:
+        billingMode === 'HIBRIDO_MANUAL_SOL' && ['Boleta', 'Factura'].includes(saleType)
+          ? (comprobanteExternoSunat.trim().toUpperCase() || null)
+          : null,
       sucursalId,
     };
     const error = validateSale(data, billingMode);
@@ -2061,12 +2072,25 @@ const StepCliente = ({
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className={`text-xs font-semibold uppercase tracking-wider ${ds.muted}`}>Tipo de comprobante</span>
-              <Badge dot color={billingMode === 'NUBEFACT_PRODUCCION' ? 'green' : billingMode === 'NUBEFACT_DEMO' ? 'blue' : 'amber'}>
+              <Badge
+                dot
+                color={
+                  billingMode === 'NUBEFACT_PRODUCCION'
+                    ? 'green'
+                    : billingMode === 'NUBEFACT_DEMO'
+                      ? 'blue'
+                      : billingMode === 'HIBRIDO_MANUAL_SOL'
+                        ? 'teal'
+                        : 'amber'
+                }
+              >
                 {billingMode === 'INTERNO_PRE_FORMALIZACION'
                   ? 'Modo Interno · NV01 (NO_APLICA)'
-                  : billingMode === 'NUBEFACT_DEMO'
-                    ? 'Nubefact Demo · API JSON V1'
-                    : 'Nubefact Producción · SUNAT'}
+                  : billingMode === 'HIBRIDO_MANUAL_SOL'
+                    ? 'Híbrido · Portal SOL Manual (S/ 0)'
+                    : billingMode === 'NUBEFACT_DEMO'
+                      ? 'Nubefact Demo · API JSON V1'
+                      : 'Nubefact Producción · SUNAT'}
               </Badge>
             </div>
             <div className="flex rounded-xl overflow-hidden bg-[#1a1a1a]">
@@ -2074,10 +2098,35 @@ const StepCliente = ({
                 <button type="button" key={t} onClick={() => handleSelectSaleType(t)}
                   className={`flex-1 py-2.5 text-sm font-semibold transition-colors
                     ${saleType === t ? 'text-yellow-400 underline underline-offset-4' : 'text-gray-400 hover:text-gray-200'}`}>
-                  {t === 'Ticket' ? 'Nota de Venta NV01' : t === 'Boleta' ? 'Boleta (B001)' : t === 'Factura' ? 'Factura (F001)' : t}
+                  {t === 'Ticket'
+                    ? 'Nota de Venta NV01'
+                    : t === 'Boleta'
+                      ? (billingMode === 'HIBRIDO_MANUAL_SOL' ? 'Boleta (EB01 / B001)' : 'Boleta (B001)')
+                      : t === 'Factura'
+                        ? (billingMode === 'HIBRIDO_MANUAL_SOL' ? 'Factura (E001 / F001)' : 'Factura (F001)')
+                        : t}
                 </button>
               ))}
             </div>
+            {billingMode === 'HIBRIDO_MANUAL_SOL' && ['Boleta', 'Factura'].includes(saleType) && (
+              <div className={`rounded-xl border p-3.5 space-y-2 ${ds.cardFlat}`}>
+                <Input
+                  filled
+                  label="N° Comprobante Portal SOL (ej. E001-000015 / EB01-000012)"
+                  aria-label="N° Comprobante Portal SOL"
+                  placeholder={saleType === 'Factura' ? 'Ej. E001-000015 (opcional)' : 'Ej. EB01-000012 (opcional)'}
+                  value={comprobanteExternoSunat}
+                  maxLength={24}
+                  onChange={e => {
+                    setComprobanteExternoSunat(e.target.value.toUpperCase());
+                    setSaleError('');
+                  }}
+                />
+                <p className={`text-[11px] ${ds.muted}`}>
+                  Opcional al cobrar: puedes ingresar el número emitido gratuitamente en SUNAT Portal SOL ahora (<strong className={ds.text}>EMITIDO_MANUAL_SOL</strong>) o vincularlo después desde <strong className={ds.text}>TBF</strong> (<strong className={ds.text}>PENDIENTE_SOL</strong>).
+                </p>
+              </div>
+            )}
             {sunatLiveHint && (
               <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-500 font-medium">
                 ⚠ {sunatLiveHint}
@@ -3278,7 +3327,12 @@ const StepPago = ({ saleData, cart, onBack, onSaleSaved, onResetSale, theme, pag
     const igvMontoVal = Number((totalVal - opGravadaVal).toFixed(2));
     const effectiveMode = normalizeBillingMode(empresa?.modo_facturacion);
     const resolvedSaleType = saleData?.saleType || 'Ticket';
-    const estadoSunat = resolveInitialSunatStatus(resolvedSaleType, effectiveMode);
+    const comprobanteExterno =
+      effectiveMode === 'HIBRIDO_MANUAL_SOL' && ['Boleta', 'Factura'].includes(resolvedSaleType)
+        ? (String(saleData?.comprobante_externo_sunat || '').trim().toUpperCase() || null)
+        : null;
+    const canalEmision = resolveCanalEmision(resolvedSaleType, effectiveMode);
+    const estadoSunat = resolveInitialSunatStatus(resolvedSaleType, effectiveMode, comprobanteExterno);
 
     const record = {
       id: saleId,
@@ -3290,6 +3344,8 @@ const StepPago = ({ saleData, cart, onBack, onSaleSaved, onResetSale, theme, pag
       formato_de_pdf: ['TICKET', 'A4', 'A5'].includes(empresa?.formato_de_pdf) ? empresa.formato_de_pdf : 'TICKET',
       enviar_automaticamente_a_la_sunat: Boolean(empresa?.enviar_automaticamente_a_la_sunat ?? true),
       enviar_automaticamente_al_cliente: Boolean(empresa?.enviar_automaticamente_al_cliente ?? false),
+      canal_emision: canalEmision,
+      comprobante_externo_sunat: comprobanteExterno,
       estado_sunat: estadoSunat,
       aceptada_por_sunat: false,
       enlace: null,
@@ -3299,7 +3355,14 @@ const StepPago = ({ saleData, cart, onBack, onSaleSaved, onResetSale, theme, pag
       codigo_hash: null,
       cadena_para_codigo_qr: null,
       sunat_responsecode: null,
-      sunat_description: estadoSunat === 'NO_APLICA' ? 'Comprobante interno pre-formalización (NV01)' : null,
+      sunat_description:
+        estadoSunat === 'NO_APLICA'
+          ? 'Comprobante interno pre-formalización (NV01)'
+          : estadoSunat === 'EMITIDO_MANUAL_SOL'
+            ? `Emitido en SUNAT Portal SOL (${comprobanteExterno})`
+            : estadoSunat === 'PENDIENTE_SOL'
+              ? 'Pendiente de vincular N° comprobante SUNAT Portal SOL'
+              : null,
       fecha: new Date().toISOString(),
       estado: 'Activo',
       sucursalId: saleData.sucursalId,
