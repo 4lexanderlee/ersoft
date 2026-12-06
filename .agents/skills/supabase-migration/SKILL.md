@@ -10,3 +10,8 @@ description: Estándar para diseñar las 30 entidades, políticas RLS y triggers
 5. **No duplicación de efectivo:** Los movimientos en efectivo viven en `caja_sesion` y no se duplican en `movimientos_tesoreria`.
 6. **Catálogos SUNAT:** Nunca guardar textos libres donde SUNAT exige código (`codigo_sunat` en `tipo_documento`, `unidad_medida`, `serie_comprobante` y `codigo_afectacion_igv`).
 7. Activar `ALTER TABLE ... ENABLE ROW LEVEL SECURITY;` en todas las tablas operativas antes de finalizar cualquier migración.
+8. **Persistencia Obligatoria de Todas las Queries (Cero SQL efímero):**
+   - **Prohibido ejecutar SQL por MCP sin archivo previo:** Antes de invocar cualquier herramienta del MCP de Supabase (`apply_migration`, `execute_sql`, etc.), guarda el script completo en disco.
+   - **Cambios de esquema, RLS, triggers o seeds:** Crear un archivo numerado en `supabase/migrations/YYYYMMDDHHMM_<descripcion>.sql` y mantener sincronizado `docs/database_schema.sql`.
+   - **Consultas de verificación, parches o DML puntual:** Registrar la query con fecha, propósito y autor al final de `supabase/queries/query_history.sql` bajo un bloque comentado (`-- [YYYY-MM-DD HH:MM] Propósito: ...`).
+   - Todas las migraciones deben ser idempotentes (`CREATE TABLE IF NOT EXISTS`, `CREATE OR REPLACE FUNCTION`, `DROP POLICY IF EXISTS`) para poder reconstruir la base de datos desde cero en cualquier entorno.
