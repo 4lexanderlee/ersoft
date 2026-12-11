@@ -11,6 +11,16 @@ const TOKEN_STORAGE_KEYS = ['ersoft_token', 'ersoft_access_token'];
 const USER_SESSION_KEY = 'ersoft_user';
 const DEFAULT_TIMEOUT_MS = 15000;
 
+let isPageUnloading = false;
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('beforeunload', () => {
+    isPageUnloading = true;
+  });
+  window.addEventListener('pageshow', () => {
+    isPageUnloading = false;
+  });
+}
+
 /**
  * Obtiene la URL base configurada en `VITE_API_URL` sin barra final (`/`).
  * Compatible tanto con Vite (`import.meta.env`) como con entornos de test en Node.
@@ -156,11 +166,16 @@ const parseFastApiErrorPayload = (payload) => {
  * @param {string} endpoint
  * @returns {ApiError}
  */
-const createHttpApiError = (status, payload, endpoint) => {
+const createHttpApiError = (status, payload, endpoint, { suppressUnauthorizedEvent = false } = {}) => {
   const { message: serverMsg, details } = parseFastApiErrorPayload(payload);
 
   if (status === 401) {
-    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    if (
+      !suppressUnauthorizedEvent
+      && !isPageUnloading
+      && typeof window !== 'undefined'
+      && typeof window.dispatchEvent === 'function'
+    ) {
       window.dispatchEvent(new CustomEvent('ersoft:unauthorized', { detail: { endpoint } }));
     }
     return new ApiError({
@@ -272,6 +287,7 @@ export const request = async (endpoint, options = {}) => {
     headers: customHeaders = {},
     token: overrideToken,
     skipAuth = false,
+    suppressUnauthorizedEvent = false,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     signal: externalSignal,
   } = options;
@@ -337,7 +353,9 @@ export const request = async (endpoint, options = {}) => {
     }
 
     if (!response.ok) {
-      throw createHttpApiError(response.status, parsedPayload, endpoint);
+      throw createHttpApiError(response.status, parsedPayload, endpoint, {
+        suppressUnauthorizedEvent,
+      });
     }
 
     return parsedPayload;
@@ -346,6 +364,23 @@ export const request = async (endpoint, options = {}) => {
 
     const isTimeout = err?.name === 'TimeoutError'
       || controller.signal.reason?.name === 'TimeoutError';
+
+    const isAbort = !isTimeout && (
+      isPageUnloading
+      || err?.name === 'AbortError'
+      || Boolean(externalSignal?.aborted)
+      || Boolean(controller.signal.aborted)
+    );
+    if (isAbort) {
+      throw new ApiError({
+        status: 0,
+        code: 'ABORT_ERROR',
+        message: 'Solicitud cancelada por recarga o cambio de vista.',
+        raw: err,
+        endpoint,
+      });
+    }
+
     if (isTimeout) {
       throw new ApiError({
         status: 0,

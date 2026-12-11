@@ -3,11 +3,14 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useEmpresa } from '../../context/EmpresaContext';
 import { useDS } from '../../hooks/useDS';
+import { isApiEnabled } from '../../services/apiClient';
+import { formatApiError } from '../../services/iamService';
 import {
   FaPencilAlt, FaSave, FaTimes, FaBuilding, FaImage, FaUpload,
   FaEye, FaEyeSlash, FaCloudUploadAlt, FaKey, FaLink,
 } from 'react-icons/fa';
 import PageHeader from '../../components/ui/PageHeader';
+import RefreshButton from '../../components/ui/RefreshButton';
 import Card from '../../components/ui/Card';
 import Input from '../../components/ui/Input';
 import Badge from '../../components/ui/Badge';
@@ -66,9 +69,15 @@ const validators = {
   },
   tipoDocumento: v => (!v) ? 'Selecciona el tipo de documento.' : '',
   ruc: (v, form) => {
-    if (!v || !/^\d+$/.test(v)) return 'El número de documento solo acepta dígitos.';
+    const trimmed = String(v || '').trim();
+    if (!trimmed) return 'El número de documento es obligatorio.';
+    if (form.tipoDocumento === 'CE') {
+      if (!/^[A-Za-z0-9]{9}$/.test(trimmed)) return 'El CE debe tener 9 caracteres alfanuméricos.';
+      return '';
+    }
+    if (!/^\d+$/.test(trimmed)) return 'El número de documento solo acepta dígitos.';
     const expected = DOC_LENGTHS[form.tipoDocumento];
-    if (expected && v.length !== expected) return `El ${form.tipoDocumento} debe tener ${expected} dígitos.`;
+    if (expected && trimmed.length !== expected) return `El ${form.tipoDocumento} debe tener ${expected} dígitos.`;
     return '';
   },
   distrito: v => {
@@ -136,6 +145,7 @@ const validators = {
     const isNubefact = ['NUBEFACT_DEMO', 'NUBEFACT_PRODUCCION'].includes(form.modo_facturacion);
     const trimmed = (v || '').trim();
     if (!isNubefact && !trimmed) return '';
+    if (!trimmed && isApiEnabled() && form.tiene_nubefact_token) return '';
     if (!trimmed) return 'El Token de Autorización de Nubefact es obligatorio.';
     if (trimmed.length < 8) return 'El Token de Autorización parece incompleto (mínimo 8 caracteres).';
     return '';
@@ -263,7 +273,9 @@ const DocField = ({ form, editing, onChange, errors, ds }) => {
                 name="ruc"
                 value={form.ruc ?? ''}
                 onChange={e => {
-                  const clean = e.target.value.replace(/\D/g, '');
+                  const clean = form.tipoDocumento === 'CE'
+                    ? e.target.value.replace(/[^A-Za-z0-9]/g, '').toUpperCase()
+                    : e.target.value.replace(/\D/g, '');
                   onChange({ target: { name: 'ruc', value: clean } });
                 }}
                 placeholder={
@@ -348,12 +360,19 @@ const ConfirmModal = ({ onConfirm, onCancel, ds }) => (
 const PasswordModal = ({ onConfirm, onCancel, ds }) => {
   const [pwd, setPwd]     = useState('');
   const [error, setError] = useState('');
-  const { verifyPassword } = useAuth();
+  const [checking, setChecking] = useState(false);
+  const { verifyPasswordAsync } = useAuth();
 
-  const handleSubmit = e => {
+  const handleSubmit = async e => {
     e.preventDefault();
-    if (verifyPassword(pwd)) { onConfirm(); }
-    else { setError('Contraseña incorrecta. Inténtalo nuevamente.'); }
+    setChecking(true);
+    try {
+      const ok = await verifyPasswordAsync(pwd);
+      if (ok) { await onConfirm(); }
+      else { setError('Contraseña incorrecta. Inténtalo nuevamente.'); }
+    } finally {
+      setChecking(false);
+    }
   };
 
   return (
@@ -379,9 +398,10 @@ const PasswordModal = ({ onConfirm, onCancel, ds }) => {
               type="submit"
               variant="primary"
               fullWidth
+              disabled={checking}
               className="!bg-green-600 hover:!bg-green-500 !text-white font-bold"
             >
-              Confirmar
+              {checking ? 'Guardando…' : 'Confirmar'}
             </Btn>
           </div>
         </form>
@@ -397,12 +417,16 @@ const DatosUbi = () => {
   const ds = useDS();
   const { can } = usePermission();
   const { user } = useAuth();
-  const { empresa, updateEmpresa } = useEmpresa();
+  const { empresa, refreshEmpresa, updateEmpresa } = useEmpresa();
   const navigate = useNavigate();
 
+  const [manualRefreshing, setManualRefreshing] = useState(false);
   const [editing, setEditing]                 = useState(false);
-  const [form, setForm]                       = useState(() => normalizeEmpresaForm(empresa));
+  const [draftForm, setDraftForm]             = useState(() => normalizeEmpresaForm(empresa));
+  const form = editing ? draftForm : normalizeEmpresaForm(empresa);
+  const setForm = setDraftForm;
   const [errors, setErrors]                   = useState({});
+  const [apiBanner, setApiBanner]             = useState(null);
   const [showConfirm, setShowConfirm]         = useState(false);
   const [showPassword, setShowPassword]       = useState(false);
   const [showNubefactToken, setShowNubefactToken] = useState(false);
@@ -455,6 +479,18 @@ const DatosUbi = () => {
     if (/\d/.test(e.key)) e.preventDefault();
   };
 
+  const handleManualRefresh = async () => {
+    setManualRefreshing(true);
+    setApiBanner(null);
+    try {
+      await refreshEmpresa();
+    } catch (err) {
+      setApiBanner({ type: 'error', message: formatApiError(err, 'No se pudieron sincronizar los datos de la empresa.') });
+    } finally {
+      setManualRefreshing(false);
+    }
+  };
+
   const handleSaveClick = () => {
     if (!can('empresa', 'EDITAR')) return;
     const errs = validateAll(form);
@@ -469,8 +505,9 @@ const DatosUbi = () => {
     setShowPassword(true);
   };
 
-  const handlePasswordConfirmed = () => {
-    if (!can('empresa', 'EDITAR')) return;
+  const handlePasswordConfirmed = async () => {
+    if (!can('empresa', 'EDITAR_DATOS_UBI')) return;
+    setApiBanner(null);
     const cleanPayload = {
       ...form,
       modo_facturacion: normalizeBillingMode(form.modo_facturacion),
@@ -480,27 +517,58 @@ const DatosUbi = () => {
       enviar_automaticamente_a_la_sunat: Boolean(form.enviar_automaticamente_a_la_sunat),
       enviar_automaticamente_al_cliente: Boolean(form.enviar_automaticamente_al_cliente),
     };
-    updateEmpresa(cleanPayload);
 
-    const redact = (obj) => ({
-      ...obj,
-      nubefact_token: obj?.nubefact_token ? '••••••••' : '',
-    });
-    logAuditAction({
-      usuario: user?.name || 'Sistema',
-      sucursalId: user?.sucursal_id ?? user?.sucursalId ?? '1',
-      modulo: 'EMPRESA',
-      tipoAccion: 'EDITAR',
-      descripcion: `Actualización de empresa y configuración Nubefact (${cleanPayload.modo_facturacion} · PDF ${cleanPayload.formato_de_pdf})`,
-      datosPrevios: redact(empresa),
-      datosNuevos: redact(cleanPayload),
-    });
-
-    setForm(cleanPayload);
-    setShowPassword(false);
-    setEditing(false);
-    setShowNubefactToken(false);
-    setErrors({});
+    try {
+      const saved = await updateEmpresa(cleanPayload);
+      if (!isApiEnabled()) {
+        try {
+          const rawBranches = JSON.parse(localStorage.getItem('ersoft_sucursales') || '[]');
+          if (Array.isArray(rawBranches) && rawBranches.length > 0) {
+            const syncedBranches = rawBranches.map((b) => (
+              b.id === '1' || b.es_principal
+                ? {
+                    ...b,
+                    direccion: cleanPayload.direccion,
+                    distrito: cleanPayload.distrito,
+                    ciudad: cleanPayload.ciudad,
+                    ubigeo: cleanPayload.ubigeo,
+                    telefono: cleanPayload.telefono,
+                    email: cleanPayload.email,
+                    encargado: cleanPayload.encargado,
+                    codigoEstablecimiento: cleanPayload.codigoEstablecimiento,
+                    limiteCajasSimultaneas: cleanPayload.limiteCajasSimultaneas ?? b.limiteCajasSimultaneas,
+                  }
+                : b
+            ));
+            localStorage.setItem('ersoft_sucursales', JSON.stringify(syncedBranches));
+          }
+        } catch {
+          // ignore local branch sync errors
+        }
+        const redact = (obj) => ({
+          ...obj,
+          nubefact_token: obj?.nubefact_token ? '••••••••' : '',
+        });
+        logAuditAction({
+          usuario: user?.name || 'Sistema',
+          sucursalId: user?.sucursal_id ?? user?.sucursalId ?? '1',
+          modulo: 'EMPRESA',
+          tipoAccion: 'EDITAR',
+          descripcion: `Actualización de empresa y configuración Nubefact (${cleanPayload.modo_facturacion} · PDF ${cleanPayload.formato_de_pdf})`,
+          datosPrevios: redact(empresa),
+          datosNuevos: redact(cleanPayload),
+        });
+      }
+      setForm(normalizeEmpresaForm(saved || cleanPayload));
+      setShowPassword(false);
+      setEditing(false);
+      setShowNubefactToken(false);
+      setErrors({});
+      setApiBanner({ type: 'success', message: 'Datos fiscales y configuración PSE guardados correctamente.' });
+    } catch (err) {
+      setShowPassword(false);
+      setApiBanner({ type: 'error', message: formatApiError(err, 'No se pudo actualizar la empresa.') });
+    }
   };
 
   const handleCancelEdit = () => {
@@ -523,7 +591,9 @@ const DatosUbi = () => {
   });
 
   const isNubefactActive = ['NUBEFACT_DEMO', 'NUBEFACT_PRODUCCION'].includes(form.modo_facturacion);
-  const hasNubefactCreds = Boolean(form.nubefact_ruta_api?.trim() && form.nubefact_token?.trim());
+  const hasNubefactCreds = Boolean(
+    form.nubefact_ruta_api?.trim() && (form.nubefact_token?.trim() || form.tiene_nubefact_token),
+  );
 
   const modeBadgeProps = form.modo_facturacion === 'NUBEFACT_PRODUCCION'
     ? { color: 'green', label: 'Nubefact Producción' }
@@ -555,20 +625,45 @@ const DatosUbi = () => {
               </Btn>
             </div>
           ) : (
-            <Btn
-              variant="secondary"
-              size="sm"
-              leftIcon={<FaPencilAlt />}
-              disabled={!can('empresa', 'EDITAR')}
-              onClick={() => { setForm(normalizeEmpresaForm(empresa)); setEditing(true); }}
-            >
-              Editar
-            </Btn>
+            <div className="flex items-center gap-2.5">
+              {isApiEnabled() && <RefreshButton onRefresh={handleManualRefresh} />}
+              <Btn
+                variant="secondary"
+                size="sm"
+                leftIcon={<FaPencilAlt />}
+                disabled={!can('empresa', 'EDITAR')}
+                onClick={() => { setForm(normalizeEmpresaForm(empresa)); setEditing(true); }}
+              >
+                Editar
+              </Btn>
+            </div>
           )
         }
       />
 
       <div className="flex-1 flex flex-col gap-5 px-6 md:px-10 py-6 max-w-4xl mx-auto w-full pb-10 overflow-y-auto">
+        {manualRefreshing && (
+          <div className={`rounded-xl border px-4 py-2.5 text-xs text-center ${ds.cardFlat} ${ds.muted}`}>
+            Sincronizando datos de empresa con el servidor…
+          </div>
+        )}
+
+        {apiBanner && (
+          <div
+            role="alert"
+            className={`rounded-xl border px-4 py-2.5 text-xs font-semibold flex items-center justify-between gap-2 ${
+              apiBanner.type === 'error'
+                ? 'border-red-500/30 bg-red-500/10 text-red-400'
+                : 'border-green-500/30 bg-green-500/10 text-green-500'
+            }`}
+          >
+            <span>{apiBanner.message}</span>
+            <button type="button" onClick={() => setApiBanner(null)} className="hover:opacity-75">
+              <FaTimes size={12} />
+            </button>
+          </div>
+        )}
+
         {/* CARD 1: Datos Generales */}
         <Card padding="lg">
           <SectionTitle icon={FaBuilding} title="Datos Generales de la Empresa" ds={ds} />
@@ -723,7 +818,13 @@ const DatosUbi = () => {
                   type={showNubefactToken ? 'text' : 'password'}
                   aria-label="Token de Autorización"
                   name="nubefact_token"
-                  placeholder={editing ? 'Ingresa el Token proporcionado por Nubefact' : 'Sin token configurado'}
+                  placeholder={
+                    form.tiene_nubefact_token
+                      ? '•••••••• (Token guardado en servidor — escribe solo si deseas reemplazarlo)'
+                      : editing
+                        ? 'Ingresa el Token proporcionado por Nubefact'
+                        : 'Sin token configurado'
+                  }
                   value={form.nubefact_token || ''}
                   disabled={!editing}
                   onChange={handleChange}

@@ -755,6 +755,7 @@ export const sanitizeRoleDefinition = (rawRole, fallbackId = '') => {
 
   const role = {
     id,
+    ...(rawRole?.backendId ? { backendId: String(rawRole.backendId) } : {}),
     nombre: String(rawRole?.nombre || systemBase?.nombre || fallbackId || id).trim(),
     descripcion: String(rawRole?.descripcion ?? systemBase?.descripcion ?? '').trim(),
     es_sistema: Boolean(systemBase),

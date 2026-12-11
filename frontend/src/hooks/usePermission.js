@@ -1,18 +1,38 @@
 import { useCallback, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { evaluatePermission, resolveRoleDefinition } from '../data/rbacMatrix';
+import {
+  buildCatalogPermissions,
+  evaluatePermission,
+  normalizeRoleId,
+  resolveRoleDefinition,
+} from '../data/rbacMatrix';
 
 /**
- * Evalúa permisos RBAC y alcance operativo leyendo en vivo la definición del rol (sistema o personalizado).
+ * Evalúa permisos RBAC y alcance operativo leyendo en vivo la definición del rol (sistema o personalizado),
+ * con respaldo directo a `user.permisos_json` durante la sincronización inicial de roles personalizados.
  */
 export const usePermission = () => {
   const auth = useAuth() || {};
   const { user, roles } = auth;
 
-  const roleDef = useMemo(
-    () => resolveRoleDefinition(user?.rol || user?.role, roles),
-    [user?.rol, user?.role, roles],
-  );
+  const roleDef = useMemo(() => {
+    const resolved = resolveRoleDefinition(user?.rol || user?.role, roles);
+    if (resolved) return resolved;
+
+    if (user && user.permisos_json && typeof user.permisos_json === 'object') {
+      const code = normalizeRoleId(user.rol || user.role || 'CAJERO');
+      const scope = code === 'MASTER' || user.es_master ? 'GLOBAL' : 'SUCURSAL';
+      return {
+        id: code,
+        nombre: user.role || code,
+        descripcion: '',
+        es_sistema: code === 'MASTER',
+        scope,
+        permissions: buildCatalogPermissions(user.permisos_json, scope),
+      };
+    }
+    return null;
+  }, [user, roles]);
 
   const can = useCallback(
     (modulo, accion = 'VER') => evaluatePermission(roleDef, modulo, accion),

@@ -3,35 +3,47 @@ import ThemeToggle from '../ui/ThemeToggle';
 import { useTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../context/AuthContext';
 import { useDS } from '../../hooks/useDS';
+import { isApiEnabled } from '../../services/apiClient';
 
 const getProfileData = (currentUser) => {
   if (!currentUser) return { sexo: 'Masculino', name: 'USUARIO' };
-  if (currentUser.role === 'Master') {
+  if (isApiEnabled()) {
+    return {
+      sexo: currentUser.sexo || 'Masculino',
+      name: currentUser.name || 'USUARIO',
+    };
+  }
+  if (currentUser.rol === 'MASTER' || currentUser.role === 'Master') {
     try {
       const saved = localStorage.getItem('ersoft_profile');
       if (saved) {
         const p = JSON.parse(saved);
-        return { sexo: p.sexo || 'Masculino', name: p.name || currentUser.name };
+        return {
+          sexo: currentUser.sexo || p.sexo || 'Masculino',
+          name: currentUser.name || p.name || 'USUARIO',
+        };
       }
     } catch {
       // Ignorar error al parsear perfil
     }
-    return { sexo: 'Masculino', name: currentUser.name };
-  } else {
-    try {
-      const savedUsersStr = localStorage.getItem('ersoft_usuarios');
-      if (savedUsersStr) {
-        const usersList = JSON.parse(savedUsersStr);
-        const found = usersList.find(u => String(u.id) === String(currentUser.id));
-        if (found) {
-          return { sexo: found.sexo || 'Masculino', name: found.name || currentUser.name };
-        }
-      }
-    } catch {
-      // Ignorar error al parsear usuarios
-    }
-    return { sexo: 'Masculino', name: currentUser.name };
+    return { sexo: currentUser.sexo || 'Masculino', name: currentUser.name || 'USUARIO' };
   }
+  try {
+    const savedUsersStr = localStorage.getItem('ersoft_usuarios');
+    if (savedUsersStr) {
+      const usersList = JSON.parse(savedUsersStr);
+      const found = usersList.find((u) => String(u.id) === String(currentUser.id));
+      if (found) {
+        return {
+          sexo: currentUser.sexo || found.sexo || 'Masculino',
+          name: currentUser.name || found.name || 'USUARIO',
+        };
+      }
+    }
+  } catch {
+    // Ignorar error al parsear usuarios
+  }
+  return { sexo: currentUser.sexo || 'Masculino', name: currentUser.name || 'USUARIO' };
 };
 
 const Header = () => {

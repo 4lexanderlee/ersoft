@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { isApiEnabled } from '../services/apiClient';
 import { FaEye, FaEyeSlash } from 'react-icons/fa';
 
 const Login = () => {
@@ -16,15 +17,21 @@ const Login = () => {
     e.preventDefault();
     setError('');
     setLoading(true);
-    setTimeout(() => {
-      const result = login(username, password);
-      if (result.success) {
+    try {
+      if (!isApiEnabled()) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      const result = await login(username, password);
+      if (result?.success) {
         navigate('/principal');
       } else {
-        setError(result.error);
+        setError(result?.error || 'Usuario o contraseña incorrectos');
       }
+    } catch (err) {
+      setError(err?.message || 'Error al iniciar sesión.');
+    } finally {
       setLoading(false);
-    }, 400);
+    }
   };
 
   return (
@@ -48,7 +55,10 @@ const Login = () => {
 
           {/* Error message */}
           {error && (
-            <div className="w-full mb-4 bg-red-500/20 border border-red-500 text-red-400 rounded-xl px-4 py-2 text-sm text-center">
+            <div
+              role="alert"
+              className="w-full mb-4 bg-red-500/20 border border-red-500 text-red-400 rounded-xl px-4 py-2 text-sm text-center"
+            >
               {error}
             </div>
           )}
@@ -59,9 +69,10 @@ const Login = () => {
               type="text"
               placeholder="Correo"
               value={username}
-              onChange={e => setUsername(e.target.value)}
+              onChange={(e) => setUsername(e.target.value)}
               required
-              className="w-full bg-transparent border border-gray-500 text-white placeholder-gray-400 text-center rounded-full py-3 px-6 focus:outline-none focus:border-gray-300 transition-colors"
+              disabled={loading}
+              className="w-full bg-transparent border border-gray-500 text-white placeholder-gray-400 text-center rounded-full py-3 px-6 focus:outline-none focus:border-gray-300 transition-colors disabled:opacity-60"
             />
 
             {/* Password field */}
@@ -70,9 +81,10 @@ const Login = () => {
                 type={showPassword ? 'text' : 'password'}
                 placeholder="Contraseña"
                 value={password}
-                onChange={e => setPassword(e.target.value)}
+                onChange={(e) => setPassword(e.target.value)}
                 required
-                className="w-full bg-transparent border border-gray-500 text-white placeholder-gray-400 text-center rounded-full py-3 px-6 focus:outline-none focus:border-gray-300 transition-colors"
+                disabled={loading}
+                className="w-full bg-transparent border border-gray-500 text-white placeholder-gray-400 text-center rounded-full py-3 px-6 focus:outline-none focus:border-gray-300 transition-colors disabled:opacity-60"
               />
               <button
                 type="button"

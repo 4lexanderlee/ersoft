@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.2.0",
+    "@tanstack/react-query": "^5.108.7",
     "autoprefixer": "^10.4.24",
     "chart.js": "^4.5.1",
     "postcss": "^8.5.6",

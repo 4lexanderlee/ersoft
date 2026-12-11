@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   FaCheckCircle,
@@ -19,8 +19,14 @@ import { useAuth } from '../../context/AuthContext';
 import { useEmpresa } from '../../context/EmpresaContext';
 import { useFinanzas } from '../../context/FinanzasContext';
 import { useDS } from '../../hooks/useDS';
+import {
+  useCuentasFinancierasCatalogoQuery,
+  useSucursalesQuery,
+} from '../../hooks/useIamQueries';
 import { usePermission } from '../../hooks/usePermission';
 import { getBranches } from '../../utils/businessData';
+import { isApiEnabled } from '../../services/apiClient';
+import { formatApiError } from '../../services/iamService';
 import {
   CODIGOS_METODO_PAGO,
   resolveAccountForPaymentMethod,
@@ -36,6 +42,7 @@ import Btn from '../../components/ui/Btn';
 import Badge from '../../components/ui/Badge';
 import Input from '../../components/ui/Input';
 import EmptyState from '../../components/ui/EmptyState';
+import RefreshButton from '../../components/ui/RefreshButton';
 
 const ROUTING_BADGE = {
   CAJA_TURNO_ACTIVA: { label: 'Efectivo / Caja', color: 'green' },
@@ -99,17 +106,23 @@ const formatAccountShort = (cuenta) => {
 
 const PasswordModal = ({ onConfirm, onCancel }) => {
   const ds = useDS();
-  const { login, user } = useAuth();
+  const { verifyPasswordAsync } = useAuth();
   const [pwd, setPwd] = useState('');
   const [error, setError] = useState('');
+  const [checking, setChecking] = useState(false);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    const result = login(user.username, pwd);
-    if (result.success) {
-      onConfirm();
-    } else {
-      setError('Contraseña incorrecta. Inténtalo nuevamente.');
+    setChecking(true);
+    try {
+      const ok = await verifyPasswordAsync(pwd);
+      if (ok) {
+        await onConfirm();
+      } else {
+        setError('Contraseña incorrecta. Inténtalo nuevamente.');
+      }
+    } finally {
+      setChecking(false);
     }
   };
 
@@ -138,11 +151,11 @@ const PasswordModal = ({ onConfirm, onCancel }) => {
           />
 
           <div className="flex gap-3">
-            <Btn type="button" variant="secondary" fullWidth onClick={onCancel}>
+            <Btn type="button" variant="secondary" fullWidth onClick={onCancel} disabled={checking}>
               Cancelar
             </Btn>
-            <Btn type="submit" fullWidth>
-              Confirmar
+            <Btn type="submit" fullWidth disabled={checking}>
+              {checking ? 'Procesando…' : 'Confirmar'}
             </Btn>
           </div>
         </Card>
@@ -160,19 +173,54 @@ const MetodosPago = () => {
     upsertMetodoPago,
     toggleMetodoPagoActivo,
     deleteMetodoPago,
+    refreshMetodosPago,
   } = useEmpresa();
-  const { cuentasFinancieras } = useFinanzas();
+  const { cuentasFinancieras: localCuentasFinancieras } = useFinanzas();
 
   const canCrear = can('empresa', 'CREAR');
   const canEditar = can('empresa', 'EDITAR');
   const canEliminar = can('empresa', 'ELIMINAR');
 
+  const sucursalesQuery = useSucursalesQuery();
+  const cuentasQuery = useCuentasFinancierasCatalogoQuery();
+
+  const apiBranches = useMemo(
+    () => (Array.isArray(sucursalesQuery.data) ? sucursalesQuery.data : []),
+    [sucursalesQuery.data],
+  );
+  const apiCuentas = useMemo(
+    () => (Array.isArray(cuentasQuery.data) ? cuentasQuery.data : []),
+    [cuentasQuery.data],
+  );
+  const [manualRefreshing, setManualRefreshing] = useState(false);
+  const [apiErrorBanner, setApiErrorBanner] = useState('');
+
+  const handleManualRefresh = useCallback(async () => {
+    setManualRefreshing(true);
+    setApiErrorBanner('');
+    try {
+      await Promise.all([
+        refreshMetodosPago(),
+        sucursalesQuery.refetch({ throwOnError: true }),
+        cuentasQuery.refetch({ throwOnError: true }),
+      ]);
+    } catch (err) {
+      setApiErrorBanner(formatApiError(err, 'No se pudieron sincronizar los métodos de pago.'));
+    } finally {
+      setManualRefreshing(false);
+    }
+  }, [cuentasQuery, refreshMetodosPago, sucursalesQuery]);
+
+  const cuentasFinancieras = isApiEnabled() && apiCuentas.length > 0
+    ? apiCuentas
+    : localCuentasFinancieras;
+
   const sucursales = useMemo(() => {
-    const all = getBranches();
+    const all = isApiEnabled() && apiBranches.length > 0 ? apiBranches : getBranches();
     return isGlobalScope
       ? all
       : all.filter((b) => String(b.id) === String(effectiveSucursalId));
-  }, [isGlobalScope, effectiveSucursalId]);
+  }, [apiBranches, isGlobalScope, effectiveSucursalId]);
 
   const cuentasActivas = useMemo(
     () => cuentasFinancieras.filter((c) => Boolean(c) && c.activa !== false),
@@ -225,11 +273,12 @@ const MetodosPago = () => {
 
   const handleToggle = (metodo) => {
     if (!canEditar) return;
+    if (String(metodo.id) === 'cash' || metodo.codigo === 'EFECTIVO' || metodo.es_efectivo) return;
     setPendingAction({ type: 'toggle', id: metodo.id, nombre: metodo.nombre });
   };
 
   const handleDelete = (metodo) => {
-    if (!canEliminar || String(metodo.id) === 'cash') return;
+    if (!canEliminar || String(metodo.id) === 'cash' || metodo.codigo === 'EFECTIVO' || metodo.es_efectivo) return;
     setPendingAction({ type: 'delete', id: metodo.id, nombre: metodo.nombre });
   };
 
@@ -338,6 +387,10 @@ const MetodosPago = () => {
 
     if (form.modo_enrutamiento === 'CUENTA_POR_SUCURSAL') {
       const tieneAlgunaSede = Object.values(form.mapeo_sucursales || {}).some(Boolean);
+      if (isApiEnabled() && !tieneAlgunaSede) {
+        setFormError('En modo CUENTA_POR_SUCURSAL debes asignar al menos una cuenta a una sucursal.');
+        return;
+      }
       if (!tieneAlgunaSede && !form.cuenta_corporativa_id) {
         setFormError(
           'Asigna al menos una cuenta por sucursal o define una cuenta corporativa de respaldo.',
@@ -357,24 +410,30 @@ const MetodosPago = () => {
     });
   };
 
-  const executePendingAction = () => {
+  const executePendingAction = async () => {
     if (!pendingAction) return;
+    setApiErrorBanner('');
     try {
       if (pendingAction.type === 'toggle') {
-        const updated = toggleMetodoPagoActivo(pendingAction.id);
+        const updated = await toggleMetodoPagoActivo(pendingAction.id);
         setFeedback(
           `Método «${pendingAction.nombre}» ${updated?.activo ? 'activado' : 'desactivado'} correctamente.`,
         );
       } else if (pendingAction.type === 'delete') {
-        deleteMetodoPago(pendingAction.id);
+        await deleteMetodoPago(pendingAction.id);
         setFeedback(`Método «${pendingAction.nombre}» eliminado.`);
       } else if (pendingAction.type === 'save') {
-        const saved = upsertMetodoPago(pendingAction.payload);
+        const saved = await upsertMetodoPago(pendingAction.payload);
         setFeedback(`Configuración de «${saved.nombre}» guardada y sincronizada con Tesorería.`);
         setModalOpen(false);
       }
     } catch (err) {
-      setFormError(err.message);
+      const msg = formatApiError(err, 'No se pudo completar la operación sobre el método de pago.');
+      if (modalOpen) {
+        setFormError(msg);
+      } else {
+        setApiErrorBanner(msg);
+      }
     } finally {
       setPendingAction(null);
     }
@@ -459,11 +518,14 @@ const MetodosPago = () => {
         backLabel="Volver al menú"
         onBack={() => navigate('/principal')}
         right={
-          canCrear && (
-            <Btn size="sm" leftIcon={<FaPlus size={11} />} onClick={openCreateModal}>
-              Nuevo método de pago
-            </Btn>
-          )
+          <div className="flex items-center gap-2.5">
+            {isApiEnabled() && <RefreshButton onRefresh={handleManualRefresh} />}
+            {canCrear && isGlobalScope && (
+              <Btn size="sm" leftIcon={<FaPlus size={11} />} onClick={openCreateModal}>
+                Nuevo método de pago
+              </Btn>
+            )}
+          </div>
         }
       />
 
@@ -485,6 +547,21 @@ const MetodosPago = () => {
           </Badge>
         </div>
 
+        {manualRefreshing && (
+          <div className={`rounded-xl border px-4 py-2.5 text-xs text-center ${ds.cardFlat} ${ds.muted}`}>
+            Sincronizando métodos de pago y cuentas financieras con el servidor…
+          </div>
+        )}
+
+        {apiErrorBanner && (
+          <div role="alert" className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs font-semibold text-red-400 flex items-center justify-between gap-2">
+            <span>{apiErrorBanner}</span>
+            <button type="button" onClick={() => setApiErrorBanner('')} className="hover:opacity-70">
+              <FaTimes size={12} />
+            </button>
+          </div>
+        )}
+
         {feedback && (
           <div className="rounded-xl border border-green-500/30 bg-green-500/10 px-4 py-2.5 text-xs font-semibold text-green-500 flex items-center justify-between gap-2">
             <span>{feedback}</span>
@@ -505,7 +582,10 @@ const MetodosPago = () => {
             {metodosPago.map((metodo) => {
               const routingMeta =
                 ROUTING_BADGE[metodo.modo_enrutamiento] || ROUTING_BADGE.CUENTA_CORPORATIVA;
-              const isSystemCash = String(metodo.id) === 'cash';
+              const isSystemCash =
+                String(metodo.id) === 'cash'
+                || metodo.codigo === 'EFECTIVO'
+                || Boolean(metodo.es_efectivo);
 
               return (
                 <Card
@@ -534,7 +614,7 @@ const MetodosPago = () => {
                         </div>
                       </div>
 
-                      {canEditar ? (
+                      {canEditar && !isSystemCash ? (
                         <button
                           type="button"
                           onClick={() => handleToggle(metodo)}
@@ -679,7 +759,7 @@ const MetodosPago = () => {
                   label="Nombre del método"
                   filled
                   value={form.nombre}
-                  disabled={String(form.id) === 'cash'}
+                  disabled={String(form.id) === 'cash' || form.codigo === 'EFECTIVO'}
                   placeholder="Ej. Yape Empresarial, POS Izipay…"
                   onChange={(e) => {
                     setForm((prev) => ({ ...prev, nombre: e.target.value }));
@@ -693,7 +773,7 @@ const MetodosPago = () => {
                   </label>
                   <select
                     value={form.codigo}
-                    disabled={String(form.id) === 'cash'}
+                    disabled={String(form.id) === 'cash' || form.codigo === 'EFECTIVO'}
                     onChange={(e) => handleChangeCodigo(e.target.value)}
                     className={selectCls(ds)}
                   >
@@ -785,7 +865,7 @@ const MetodosPago = () => {
                   <select
                     aria-label="Modo de enrutamiento"
                     value={form.modo_enrutamiento}
-                    disabled={String(form.id) === 'cash'}
+                    disabled={String(form.id) === 'cash' || form.codigo === 'EFECTIVO'}
                     onChange={(e) => handleChangeRoutingMode(e.target.value)}
                     className={selectCls(ds)}
                   >

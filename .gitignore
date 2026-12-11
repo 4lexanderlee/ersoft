@@ -28,6 +28,7 @@ dist-ssr
 .env*.local
 .env.development
 .env.production
+.env.example
 
 # Configuración local de MCP si tiene credenciales hardcodeadas
 .mcp.json
@@ -38,3 +39,10 @@ dist-ssr
 
 #supabase
 supabase/.temp/
+
+# Python / Backend
+venv/
+backend/venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/

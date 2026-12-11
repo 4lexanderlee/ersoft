@@ -4,13 +4,15 @@ import { FaSync } from 'react-icons/fa';
 const RefreshButton = ({ onRefresh }) => {
   const [spinning, setSpinning] = useState(false);
 
-  const handleClick = () => {
+  const handleClick = async () => {
     if (spinning) return;
     setSpinning(true);
-    onRefresh();
-    setTimeout(() => {
+    const minSpin = new Promise((resolve) => setTimeout(resolve, 600));
+    try {
+      await Promise.all([Promise.resolve(onRefresh?.()), minSpin]);
+    } finally {
       setSpinning(false);
-    }, 1000);
+    }
   };
 
   return (

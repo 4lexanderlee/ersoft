@@ -187,6 +187,7 @@ CREATE TABLE IF NOT EXISTS public.usuario (
     password_hash TEXT,
     nombres VARCHAR(100) NOT NULL,
     apellidos VARCHAR(100),
+    sexo VARCHAR(20) NOT NULL DEFAULT 'Masculino',
     numero_documento VARCHAR(20),
     telefono VARCHAR(20),
     es_master BOOLEAN NOT NULL DEFAULT false,
@@ -197,6 +198,7 @@ CREATE TABLE IF NOT EXISTS public.usuario (
     CONSTRAINT uq_usuario_auth_user_id UNIQUE (auth_user_id),
     CONSTRAINT uq_usuario_empresa_email UNIQUE (empresa_id, email),
     CONSTRAINT uq_usuario_empresa_username UNIQUE (empresa_id, username),
+    CONSTRAINT ck_usuario_sexo CHECK (sexo IN ('Masculino', 'Femenino')),
     CONSTRAINT ck_usuario_sucursal_operativa CHECK (es_master = true OR sucursal_id IS NOT NULL)
 );
 

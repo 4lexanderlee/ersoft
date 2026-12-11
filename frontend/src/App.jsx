@@ -1,11 +1,14 @@
 import React from 'react';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { queryClient } from './lib/queryClient';
 import { ThemeProvider } from './context/ThemeContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { EmpresaProvider } from './context/EmpresaContext';
 import { InventarioProvider } from './context/InventarioContext';
 import { FinanzasProvider } from './context/FinanzasContext';
 import { CRMProvider } from './context/CRMContext';
+import { useDS } from './hooks/useDS';
 import { usePermission } from './hooks/usePermission';
 import CRM from './pages/CRM';
 import MainLayout from './components/layout/MainLayout';
@@ -34,10 +37,32 @@ import MetodosPago from './pages/empresa/MetodosPago';
 import Auditoria from './pages/empresa/Auditoria';
 import { EmpresaLayout } from './pages/Empresa';
 
-// Protects routes from unauthenticated access
+const SessionHydratingView = () => {
+  const ds = useDS();
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className={`min-h-screen w-full flex items-center justify-center p-6 ${ds.pageBg} ${ds.text}`}
+    >
+      <div className={`rounded-2xl border px-6 py-5 flex items-center gap-3.5 shadow-lg ${ds.cardBg}`}>
+        <span className="w-4 h-4 rounded-full border-2 border-yellow-500 border-t-transparent animate-spin shrink-0" />
+        <div className="flex flex-col">
+          <span className="text-sm font-bold">Sincronizando sesión…</span>
+          <span className={`text-xs ${ds.muted}`}>Verificando credenciales y permisos RBAC</span>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// Protects routes from unauthenticated access while waiting for initial token rehydration
 const ProtectedRoute = ({ children }) => {
-  const { user } = useAuth();
+  const { user, isHydrating, authReady } = useAuth();
   const location = useLocation();
+  if (isHydrating || !authReady) {
+    return <SessionHydratingView />;
+  }
   if (!user) {
     return <Navigate to="/login" state={{ from: location }} replace />;
   }
@@ -45,12 +70,20 @@ const ProtectedRoute = ({ children }) => {
 };
 
 const AdminMasterRoute = ({ children }) => {
+  const { isHydrating, authReady } = useAuth();
   const { can } = usePermission();
+  if (isHydrating || !authReady) {
+    return <SessionHydratingView />;
+  }
   return can('empresa', 'VER') ? children : <Navigate to="/principal" replace />;
 };
 
 const ModuleProtectedRoute = ({ children, moduleKey }) => {
+  const { isHydrating, authReady } = useAuth();
   const { can } = usePermission();
+  if (isHydrating || !authReady) {
+    return <SessionHydratingView />;
+  }
   return can(moduleKey, 'VER') ? children : <Navigate to="/principal" replace />;
 };
 
@@ -132,21 +165,23 @@ function AppRoutes() {
 
 function App() {
   return (
-    <AuthProvider>
-      <EmpresaProvider>
-        <InventarioProvider>
-          <FinanzasProvider>
-          <CRMProvider>
-          <ThemeProvider>
-            <Router>
-              <AppRoutes />
-            </Router>
-          </ThemeProvider>
-          </CRMProvider>
-          </FinanzasProvider>
-        </InventarioProvider>
-      </EmpresaProvider>
-    </AuthProvider>
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <EmpresaProvider>
+          <InventarioProvider>
+            <FinanzasProvider>
+            <CRMProvider>
+            <ThemeProvider>
+              <Router>
+                <AppRoutes />
+              </Router>
+            </ThemeProvider>
+            </CRMProvider>
+            </FinanzasProvider>
+          </InventarioProvider>
+        </EmpresaProvider>
+      </AuthProvider>
+    </QueryClientProvider>
   );
 }
 

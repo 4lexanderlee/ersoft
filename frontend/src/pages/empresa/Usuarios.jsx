@@ -2,8 +2,17 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useDS } from '../../hooks/useDS';
+import {
+  iamKeys,
+  useQueryClient,
+  useSucursalesQuery,
+  useTiposDocumentoQuery,
+  useUsuariosQuery,
+} from '../../hooks/useIamQueries';
 import { usePermission } from '../../hooks/usePermission';
 import { DEFAULT_USUARIOS_SEED, normalizeRoleId, resolveRoleDefinition } from '../../data/rbacMatrix';
+import { isApiEnabled } from '../../services/apiClient';
+import iamService, { formatApiError } from '../../services/iamService';
 import {
   FaUsers,
   FaPlus,
@@ -28,11 +37,13 @@ import Btn from '../../components/ui/Btn';
 import Input from '../../components/ui/Input';
 import Badge from '../../components/ui/Badge';
 import EmptyState from '../../components/ui/EmptyState';
+import PaginationBar from '../../components/ui/PaginationBar';
 
 const DEFAULT_USUARIOS = DEFAULT_USUARIOS_SEED;
+const PAGE_SIZE = 25;
 
 const normalizeStoredUser = (u, index, rolesList) => {
-  const isMasterAccount = String(u.id) === '1';
+  const isMasterAccount = String(u.id) === '1' || Boolean(u.es_master);
   const rawRole = isMasterAccount ? 'MASTER' : (u.rol || u.role || 'CAJERO');
   const resolvedRole = resolveRoleDefinition(rawRole, rolesList);
   const canonicalRol = resolvedRole?.id || normalizeRoleId(rawRole) || 'CAJERO';
@@ -44,31 +55,44 @@ const normalizeStoredUser = (u, index, rolesList) => {
     rol: canonicalRol,
     role: displayRole,
     password: u.password || (isMasterAccount ? 'master123' : '123456'),
-    email: isMasterAccount
+    email: isMasterAccount && String(u.id) === '1'
       ? 'melgarejorom@gmail.com'
       : (u.email || (u.username ? `${u.username}@ersoft.com` : `usuario${index}@ersoft.com`)),
     sucursalId: String(u.sucursalId ?? u.sucursal_id ?? '1'),
     sucursal: u.sucursal ?? u.sucursal_nombre ?? 'Sede Principal',
     docType: u.docType || 'DNI',
-    docNumber: u.docNumber || '12345678',
+    docNumber: u.docNumber ?? '12345678',
     created_en: u.created_en || '15/01/2025',
     sexo: u.sexo || (String(u.id) === '3' ? 'Femenino' : 'Masculino'),
-    telefono: u.telefono || '999999999',
+    telefono: u.telefono ?? '999999999',
     status: isMasterAccount ? 'Activo' : (u.status || 'Activo'),
   };
+};
+
+const deriveUsernameFromEmail = (email) => {
+  const local = String(email || '').split('@')[0] || 'operador';
+  const clean = local.toLowerCase().replace(/[^a-z0-9._-]/g, '');
+  return (clean.length >= 3 ? clean : `${clean}usr`).slice(0, 60);
 };
 
 const PasswordModal = ({ onConfirm, onCancel, ds }) => {
   const [pwd, setPwd] = useState('');
   const [error, setError] = useState('');
-  const { verifyPassword } = useAuth();
+  const [checking, setChecking] = useState(false);
+  const { verifyPasswordAsync } = useAuth();
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (verifyPassword(pwd)) {
-      onConfirm();
-    } else {
-      setError('Contraseña incorrecta. Inténtalo nuevamente.');
+    setChecking(true);
+    try {
+      const ok = await verifyPasswordAsync(pwd);
+      if (ok) {
+        await onConfirm();
+      } else {
+        setError('Contraseña incorrecta. Inténtalo nuevamente.');
+      }
+    } finally {
+      setChecking(false);
     }
   };
 
@@ -88,6 +112,7 @@ const PasswordModal = ({ onConfirm, onCancel, ds }) => {
           <Input
             type="password"
             value={pwd}
+            disabled={checking}
             onChange={(e) => {
               setPwd(e.target.value);
               setError('');
@@ -97,11 +122,16 @@ const PasswordModal = ({ onConfirm, onCancel, ds }) => {
             filled
           />
           <div className="flex gap-3">
-            <Btn type="button" variant="secondary" fullWidth onClick={onCancel}>
+            <Btn type="button" variant="secondary" fullWidth onClick={onCancel} disabled={checking}>
               Cancelar
             </Btn>
-            <Btn type="submit" fullWidth className="!bg-yellow-500 !text-black hover:!bg-yellow-400">
-              Confirmar
+            <Btn
+              type="submit"
+              fullWidth
+              disabled={checking}
+              className="!bg-yellow-500 !text-black hover:!bg-yellow-400"
+            >
+              {checking ? 'Procesando…' : 'Confirmar'}
             </Btn>
           </div>
         </form>
@@ -116,10 +146,12 @@ const Usuarios = () => {
   const { can, isGlobalScope, effectiveSucursalId } = usePermission();
   const navigate = useNavigate();
 
+  const queryClient = useQueryClient();
   const canManageUsers = can('empresa', 'GESTIONAR_USUARIOS');
-  const isMasterSession = currentUser?.rol === 'MASTER' || String(currentUser?.id) === '1';
+  const isMasterSession =
+    currentUser?.rol === 'MASTER' || Boolean(currentUser?.es_master) || String(currentUser?.id) === '1';
 
-  const [sucursales] = useState(() => {
+  const [localSucursales] = useState(() => {
     try {
       const saved = localStorage.getItem('ersoft_sucursales');
       if (saved) return JSON.parse(saved);
@@ -133,6 +165,20 @@ const Usuarios = () => {
     ];
   });
 
+  const sucursalesQuery = useSucursalesQuery();
+  const tiposDocQuery = useTiposDocumentoQuery();
+
+  const sucursales = useMemo(
+    () => (isApiEnabled() && Array.isArray(sucursalesQuery.data) && sucursalesQuery.data.length > 0
+      ? sucursalesQuery.data
+      : localSucursales),
+    [localSucursales, sucursalesQuery.data],
+  );
+  const tiposDoc = useMemo(
+    () => (Array.isArray(tiposDocQuery.data) ? tiposDocQuery.data : []),
+    [tiposDocQuery.data],
+  );
+
   const visibleSucursales = useMemo(
     () => (isGlobalScope
       ? sucursales
@@ -140,7 +186,8 @@ const Usuarios = () => {
     [sucursales, isGlobalScope, effectiveSucursalId],
   );
 
-  const [usuarios, setUsuarios] = useState(() => {
+  const [localUsuarios, setLocalUsuarios] = useState(() => {
+    if (isApiEnabled()) return [];
     try {
       const saved = localStorage.getItem('ersoft_usuarios');
       if (saved) {
@@ -154,6 +201,10 @@ const Usuarios = () => {
     }
     return DEFAULT_USUARIOS.map((u, idx) => normalizeStoredUser(u, idx, roles));
   });
+
+  const [manualRefreshing, setManualRefreshing] = useState(false);
+  const [banner, setBanner] = useState(null);
+  const [currentPage, setCurrentPage] = useState(1);
 
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('Todos');
@@ -177,15 +228,15 @@ const Usuarios = () => {
     telefono: '',
   });
   const [errors, setErrors] = useState({});
-
   const [showPassword, setShowPassword] = useState(false);
   const [pendingAction, setPendingAction] = useState(null);
 
   useEffect(() => {
-    localStorage.setItem('ersoft_usuarios', JSON.stringify(usuarios));
-  }, [usuarios]);
+    if (!isApiEnabled()) {
+      localStorage.setItem('ersoft_usuarios', JSON.stringify(localUsuarios));
+    }
+  }, [localUsuarios]);
 
-  // Mantener etiquetas de rol sincronizadas cuando se editan nombres de roles personalizados
   const rolesById = useMemo(() => {
     const map = new Map();
     roles.forEach((r) => map.set(r.id, r));
@@ -202,13 +253,66 @@ const Usuarios = () => {
     [form.roleId, roles],
   );
 
-  const handleRefresh = () => {
+  const apiQueryParams = useMemo(() => {
+    const targetRoleObj = roleFilter !== 'Todos' ? rolesById.get(roleFilter) : null;
+    const apiSucParam =
+      sucursalFilter !== 'Todos' && iamService.isUuid(sucursalFilter)
+        ? sucursalFilter
+        : undefined;
+    const apiRolParam =
+      targetRoleObj?.backendId && iamService.isUuid(targetRoleObj.backendId)
+        ? targetRoleObj.backendId
+        : undefined;
+    const apiActivoParam =
+      statusFilter === 'Activo' ? true : statusFilter === 'Inactivo' ? false : undefined;
+
+    return {
+      sucursal_id: apiSucParam,
+      rol_id: apiRolParam,
+      activo: apiActivoParam,
+      q: search.trim() || undefined,
+      limit: PAGE_SIZE,
+      offset: (currentPage - 1) * PAGE_SIZE,
+    };
+  }, [currentPage, roleFilter, rolesById, search, statusFilter, sucursalFilter]);
+
+  const usuariosQuery = useUsuariosQuery(apiQueryParams, {
+    enabled: canManageUsers,
+    sucursales,
+    tiposDoc,
+  });
+
+  const usuarios = useMemo(
+    () => (isApiEnabled() ? (usuariosQuery.data?.items || []) : localUsuarios),
+    [localUsuarios, usuariosQuery.data],
+  );
+  const totalApiUsers = usuariosQuery.data?.total ?? 0;
+  const loadingApi = isApiEnabled() ? usuariosQuery.isLoading : false;
+
+  const handleRefresh = async () => {
+    if (isApiEnabled()) {
+      setManualRefreshing(true);
+      setBanner(null);
+      try {
+        await Promise.all([
+          refreshRoles ? refreshRoles() : null,
+          sucursalesQuery.refetch(),
+          tiposDocQuery.refetch(),
+          canManageUsers ? usuariosQuery.refetch({ throwOnError: true }) : null,
+        ]);
+      } catch (err) {
+        setBanner({ type: 'error', message: formatApiError(err, 'No se pudieron cargar los usuarios.') });
+      } finally {
+        setManualRefreshing(false);
+      }
+      return;
+    }
     const freshRoles = refreshRoles ? refreshRoles() : roles;
     try {
       const saved = localStorage.getItem('ersoft_usuarios');
       if (saved) {
         const parsed = JSON.parse(saved);
-        setUsuarios(parsed.map((u, i) => normalizeStoredUser(u, i, freshRoles)));
+        setLocalUsuarios(parsed.map((u, i) => normalizeStoredUser(u, i, freshRoles)));
       }
     } catch (e) {
       console.error('Error refreshing users:', e);
@@ -219,16 +323,16 @@ const Usuarios = () => {
     const temp = {};
     if (!form.name.trim()) {
       temp.name = 'El nombre completo es obligatorio.';
-    } else if (form.name.length > 60) {
-      temp.name = 'El nombre no puede superar los 60 caracteres.';
+    } else if (form.name.length > 80) {
+      temp.name = 'El nombre no puede superar los 80 caracteres.';
     }
 
     if (!form.email.trim()) {
       temp.email = 'El correo electrónico es obligatorio.';
     } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
       temp.email = 'El formato del correo es inválido.';
-    } else if (form.email.length > 50) {
-      temp.email = 'El correo no puede superar los 50 caracteres.';
+    } else if (form.email.length > 100) {
+      temp.email = 'El correo no puede superar los 100 caracteres.';
     } else if (
       usuarios.some(
         (u) => u.email.toLowerCase() === form.email.trim().toLowerCase()
@@ -240,17 +344,20 @@ const Usuarios = () => {
 
     if (!editingUser && !form.password) {
       temp.password = 'La contraseña inicial es obligatoria.';
+    } else if (form.password && form.password.length < (isApiEnabled() ? 8 : 4)) {
+      temp.password = isApiEnabled()
+        ? 'La contraseña debe tener al menos 8 caracteres para Supabase Auth.'
+        : 'La contraseña es demasiado corta.';
     }
 
     if (!form.docNumber.trim()) {
       temp.docNumber = 'El número de documento es obligatorio.';
-    } else {
-      const expectedLength = form.docType === 'DNI' ? 8 : 9;
-      if (!/^\d+$/.test(form.docNumber.trim())) {
-        temp.docNumber = 'El número de documento debe contener solo dígitos.';
-      } else if (form.docNumber.trim().length !== expectedLength) {
-        temp.docNumber = `El ${form.docType} debe tener exactamente ${expectedLength} dígitos.`;
+    } else if (form.docType === 'CE') {
+      if (!/^[A-Za-z0-9]{9}$/.test(form.docNumber.trim())) {
+        temp.docNumber = 'El CE debe tener 9 caracteres alfanuméricos.';
       }
+    } else if (!/^\d{8}$/.test(form.docNumber.trim())) {
+      temp.docNumber = 'El DNI debe tener exactamente 8 dígitos.';
     }
 
     if (!form.telefono || !form.telefono.trim()) {
@@ -293,7 +400,9 @@ const Usuarios = () => {
 
   const handleOpenEdit = (targetUser) => {
     if (!canManageUsers) return;
-    if (String(targetUser.id) === '1' && !isMasterSession) return;
+    const isTargetMaster =
+      String(targetUser.id) === '1' || Boolean(targetUser.es_master) || targetUser.rol === 'MASTER';
+    if (isTargetMaster && !isMasterSession) return;
     const resolved = resolveRoleDefinition(targetUser.rol || targetUser.role, roles);
     setEditingUser(targetUser);
     setForm({
@@ -301,7 +410,7 @@ const Usuarios = () => {
       email: targetUser.email || '',
       password: '',
       roleId: resolved?.id || normalizeRoleId(targetUser.rol || targetUser.role) || 'CAJERO',
-      sucursalId: String(targetUser.sucursalId || '1'),
+      sucursalId: String(targetUser.sucursalId || sucursales[0]?.id || '1'),
       status: targetUser.status || 'Activo',
       docType: targetUser.docType || 'DNI',
       docNumber: targetUser.docNumber || '',
@@ -313,7 +422,7 @@ const Usuarios = () => {
   };
 
   const handleDeleteClick = (id, email) => {
-    if (!canManageUsers) return;
+    if (!canManageUsers || isApiEnabled()) return;
     if (String(id) === '1') {
       alert('El usuario Master principal no puede ser eliminado.');
       return;
@@ -324,13 +433,18 @@ const Usuarios = () => {
     }
   };
 
-  const handleToggleStatusClick = (id, nextStatus) => {
+  const handleToggleStatusClick = (targetUser, nextStatus) => {
     if (!canManageUsers) return;
-    if (String(id) === '1') {
-      alert('No puedes desactivar la cuenta Master principal.');
+    const isSelf = String(targetUser.id) === String(currentUser?.id);
+    if (isSelf && nextStatus === 'Inactivo') {
+      setBanner({ type: 'error', message: 'No puedes desactivar tu propia cuenta activa.' });
       return;
     }
-    setPendingAction({ type: 'toggle', id, nextStatus });
+    if (String(targetUser.id) === '1' || (targetUser.es_master && !isMasterSession)) {
+      setBanner({ type: 'error', message: 'No tienes permisos para desactivar una cuenta MASTER.' });
+      return;
+    }
+    setPendingAction({ type: 'toggle', id: targetUser.id, nextStatus });
     setShowPassword(true);
   };
 
@@ -341,83 +455,193 @@ const Usuarios = () => {
     setShowPassword(true);
   };
 
-  const handlePasswordConfirmed = () => {
+  const handlePasswordConfirmed = async () => {
     setShowPassword(false);
     if (!pendingAction) return;
+    setBanner(null);
 
-    if (pendingAction.type === 'delete') {
-      setUsuarios((prev) => prev.filter((item) => String(item.id) !== String(pendingAction.id)));
-    } else if (pendingAction.type === 'toggle') {
-      setUsuarios((prev) => prev.map((item) => (
-        String(item.id) === String(pendingAction.id)
-          ? { ...item, status: pendingAction.nextStatus }
-          : item
-      )));
-    } else if (pendingAction.type === 'save') {
-      const branch = sucursales.find((s) => String(s.id) === String(form.sucursalId)) || sucursales[0];
-      const sucursalName = branch ? (branch.nombre || branch.nombreComercial) : 'Sede Principal';
-      const chosenRole = resolveRoleDefinition(form.roleId, roles);
-      const effectiveRoleId = editingUser && String(editingUser.id) === '1'
-        ? 'MASTER'
-        : (chosenRole?.id || normalizeRoleId(form.roleId));
-      const effectiveRoleName = editingUser && String(editingUser.id) === '1'
-        ? 'Master'
-        : (chosenRole?.nombre || form.roleId);
+    try {
+      if (isApiEnabled()) {
+        const sucursalesMap = new Map(sucursales.map((b) => [String(b.id), b]));
+        const tiposDocMap = new Map(tiposDoc.map((d) => [String(d.id), d]));
 
-      if (editingUser) {
-        let updatedTarget = null;
-        setUsuarios((prev) => prev.map((item) => {
-          if (String(item.id) !== String(editingUser.id)) return item;
-          updatedTarget = {
-            ...item,
-            name: form.name.trim(),
-            email: form.email.trim(),
-            rol: effectiveRoleId,
-            role: effectiveRoleName,
-            sucursalId: String(form.sucursalId),
-            sucursal_id: String(form.sucursalId),
-            sucursal: sucursalName,
-            sucursal_nombre: sucursalName,
-            status: String(editingUser.id) === '1' ? 'Activo' : form.status,
-            docType: form.docType,
-            docNumber: form.docNumber.trim(),
-            sexo: form.sexo || 'Masculino',
-            telefono: form.telefono.trim(),
-            ...(form.password ? { password: form.password } : {}),
-          };
-          return updatedTarget;
-        }));
-        if (updatedTarget && syncCurrentUserRecord) {
-          syncCurrentUserRecord(updatedTarget);
+        if (pendingAction.type === 'toggle') {
+          const nextActivo = pendingAction.nextStatus === 'Activo';
+          const updated = await iamService.toggleUsuarioEstado(pendingAction.id, nextActivo, {
+            sucursalesMap,
+            tiposDocMap,
+          });
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: iamKeys.usuariosAll() }),
+            queryClient.invalidateQueries({ queryKey: iamKeys.auditoriaAll() }),
+          ]);
+          setBanner({
+            type: 'success',
+            message: `Usuario ${updated.email} ${updated.activo ? 'activado' : 'desactivado'}.`,
+          });
+        } else if (pendingAction.type === 'save') {
+          const chosenRole = resolveRoleDefinition(form.roleId, roles);
+          if (!chosenRole?.backendId) {
+            throw new Error('El rol seleccionado no está sincronizado con el servidor.');
+          }
+          const matchedDoc = tiposDoc.find((d) => d.codigo === form.docType);
+          const nameParts = form.name.trim().split(/\s+/);
+          const nombres = nameParts[0] || form.name.trim();
+          const apellidos = nameParts.length > 1 ? nameParts.slice(1).join(' ') : null;
+          const isMasterRole = chosenRole.id === 'MASTER';
+          const targetSucId = iamService.isUuid(form.sucursalId) ? form.sucursalId : null;
+
+          if (editingUser) {
+            const updated = await iamService.updateUsuario(
+              editingUser.id,
+              {
+                sucursal_id: targetSucId,
+                rol_id: chosenRole.backendId,
+                tipo_documento_id: matchedDoc?.id || editingUser.tipo_documento_id || null,
+                nombres,
+                apellidos,
+                sexo: form.sexo || 'Masculino',
+                numero_documento: form.docNumber.trim() || null,
+                telefono: form.telefono.trim() || null,
+                ...(form.password ? { password: form.password } : {}),
+              },
+              { sucursalesMap, tiposDocMap },
+            );
+
+            let finalUser = updated;
+            const desiredActivo = form.status === 'Activo';
+            if (updated.activo !== desiredActivo && String(updated.id) !== String(currentUser?.id)) {
+              finalUser = await iamService.toggleUsuarioEstado(updated.id, desiredActivo, {
+                sucursalesMap,
+                tiposDocMap,
+              });
+            }
+
+            if (syncCurrentUserRecord) syncCurrentUserRecord(finalUser);
+            const invalidations = [
+              queryClient.invalidateQueries({ queryKey: iamKeys.usuariosAll() }),
+              queryClient.invalidateQueries({ queryKey: iamKeys.auditoriaAll() }),
+            ];
+            if (String(finalUser.id) === String(currentUser?.id)) {
+              invalidations.push(queryClient.invalidateQueries({ queryKey: iamKeys.me() }));
+            }
+            await Promise.all(invalidations);
+            setBanner({ type: 'success', message: `Usuario ${finalUser.email} actualizado.` });
+          } else {
+            const created = await iamService.createUsuario(
+              {
+                sucursal_id: targetSucId,
+                rol_id: chosenRole.backendId,
+                tipo_documento_id: matchedDoc?.id || null,
+                username: deriveUsernameFromEmail(form.email),
+                email: form.email.trim().toLowerCase(),
+                password: form.password,
+                nombres,
+                apellidos,
+                sexo: form.sexo || 'Masculino',
+                numero_documento: form.docNumber.trim() || null,
+                telefono: form.telefono.trim() || null,
+                es_master: isMasterRole,
+                activo: form.status === 'Activo',
+              },
+              { sucursalesMap, tiposDocMap },
+            );
+            setCurrentPage(1);
+            await Promise.all([
+              queryClient.invalidateQueries({ queryKey: iamKeys.usuariosAll() }),
+              queryClient.invalidateQueries({ queryKey: iamKeys.auditoriaAll() }),
+            ]);
+            setBanner({
+              type: 'success',
+              message: `Usuario ${created.email} creado en Supabase Auth y ERP.`,
+            });
+          }
+          setModalOpen(false);
         }
-      } else {
-        const newId = Date.now().toString();
-        setUsuarios((prev) => [
-          ...prev,
-          {
-            id: newId,
-            name: form.name.trim(),
-            email: form.email.trim(),
-            rol: effectiveRoleId,
-            role: effectiveRoleName,
-            sucursalId: String(form.sucursalId),
-            sucursal_id: String(form.sucursalId),
-            sucursal: sucursalName,
-            sucursal_nombre: sucursalName,
-            status: form.status,
-            password: form.password,
-            docType: form.docType,
-            docNumber: form.docNumber.trim(),
-            sexo: form.sexo || 'Masculino',
-            telefono: form.telefono.trim(),
-            created_en: new Date().toLocaleDateString('es-PE'),
-          },
-        ]);
+        return;
       }
-      setModalOpen(false);
-    }
 
-    setPendingAction(null);
+      // ── Modo localStorage (Fallback Offline) ──
+      if (pendingAction.type === 'delete') {
+        setLocalUsuarios((prev) => prev.filter((item) => String(item.id) !== String(pendingAction.id)));
+      } else if (pendingAction.type === 'toggle') {
+        setLocalUsuarios((prev) =>
+          prev.map((item) =>
+            String(item.id) === String(pendingAction.id)
+              ? { ...item, status: pendingAction.nextStatus }
+              : item,
+          ),
+        );
+      } else if (pendingAction.type === 'save') {
+        const branch = sucursales.find((s) => String(s.id) === String(form.sucursalId)) || sucursales[0];
+        const sucursalName = branch ? (branch.nombre || branch.nombreComercial) : 'Sede Principal';
+        const chosenRole = resolveRoleDefinition(form.roleId, roles);
+        const effectiveRoleId = editingUser && String(editingUser.id) === '1'
+          ? 'MASTER'
+          : (chosenRole?.id || normalizeRoleId(form.roleId));
+        const effectiveRoleName = editingUser && String(editingUser.id) === '1'
+          ? 'Master'
+          : (chosenRole?.nombre || form.roleId);
+
+        if (editingUser) {
+          let updatedTarget = null;
+          setLocalUsuarios((prev) =>
+            prev.map((item) => {
+              if (String(item.id) !== String(editingUser.id)) return item;
+              updatedTarget = {
+                ...item,
+                name: form.name.trim(),
+                email: form.email.trim(),
+                rol: effectiveRoleId,
+                role: effectiveRoleName,
+                sucursalId: String(form.sucursalId),
+                sucursal_id: String(form.sucursalId),
+                sucursal: sucursalName,
+                sucursal_nombre: sucursalName,
+                status: String(editingUser.id) === '1' ? 'Activo' : form.status,
+                docType: form.docType,
+                docNumber: form.docNumber.trim(),
+                sexo: form.sexo || 'Masculino',
+                telefono: form.telefono.trim(),
+                ...(form.password ? { password: form.password } : {}),
+              };
+              return updatedTarget;
+            }),
+          );
+          if (updatedTarget && syncCurrentUserRecord) {
+            syncCurrentUserRecord(updatedTarget);
+          }
+        } else {
+          const newId = Date.now().toString();
+          setLocalUsuarios((prev) => [
+            ...prev,
+            {
+              id: newId,
+              name: form.name.trim(),
+              email: form.email.trim(),
+              rol: effectiveRoleId,
+              role: effectiveRoleName,
+              sucursalId: String(form.sucursalId),
+              sucursal_id: String(form.sucursalId),
+              sucursal: sucursalName,
+              sucursal_nombre: sucursalName,
+              status: form.status,
+              password: form.password,
+              docType: form.docType,
+              docNumber: form.docNumber.trim(),
+              sexo: form.sexo || 'Masculino',
+              telefono: form.telefono.trim(),
+              created_en: new Date().toLocaleDateString('es-PE'),
+            },
+          ]);
+        }
+        setModalOpen(false);
+      }
+    } catch (err) {
+      setBanner({ type: 'error', message: formatApiError(err, 'No se pudo procesar el cambio en usuarios.') });
+    } finally {
+      setPendingAction(null);
+    }
   };
 
   const onlyDigitsKey = (e) => {
@@ -426,19 +650,30 @@ const Usuarios = () => {
     }
   };
 
-  const filteredUsers = useMemo(() => usuarios.filter((u) => {
-    if (!isGlobalScope && effectiveSucursalId && String(u.id) !== '1') {
-      if (String(u.sucursalId) !== String(effectiveSucursalId)) return false;
-    }
-    const matchesSearch = u.name.toLowerCase().includes(search.toLowerCase())
-      || u.email.toLowerCase().includes(search.toLowerCase())
-      || String(u.docNumber || '').includes(search);
-    const userRoleCode = normalizeRoleId(u.rol || u.role);
-    const matchesRole = roleFilter === 'Todos' || userRoleCode === roleFilter;
-    const matchesStatus = statusFilter === 'Todos' || u.status === statusFilter;
-    const matchesSucursal = sucursalFilter === 'Todos' || String(u.sucursalId) === String(sucursalFilter);
-    return matchesSearch && matchesRole && matchesStatus && matchesSucursal;
-  }), [usuarios, isGlobalScope, effectiveSucursalId, search, roleFilter, statusFilter, sucursalFilter]);
+  const filteredLocalUsers = useMemo(
+    () =>
+      usuarios.filter((u) => {
+        if (!isGlobalScope && effectiveSucursalId && String(u.id) !== '1' && !u.es_master) {
+          if (String(u.sucursalId) !== String(effectiveSucursalId)) return false;
+        }
+        const matchesSearch =
+          u.name.toLowerCase().includes(search.toLowerCase())
+          || u.email.toLowerCase().includes(search.toLowerCase())
+          || String(u.docNumber || '').includes(search);
+        const userRoleCode = normalizeRoleId(u.rol || u.role);
+        const matchesRole = roleFilter === 'Todos' || userRoleCode === roleFilter;
+        const matchesStatus = statusFilter === 'Todos' || u.status === statusFilter;
+        const matchesSucursal =
+          sucursalFilter === 'Todos' || String(u.sucursalId) === String(sucursalFilter);
+        return matchesSearch && matchesRole && matchesStatus && matchesSucursal;
+      }),
+    [usuarios, isGlobalScope, effectiveSucursalId, search, roleFilter, statusFilter, sucursalFilter],
+  );
+
+  const displayedUsers = isApiEnabled()
+    ? usuarios
+    : filteredLocalUsers.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+  const totalCount = isApiEnabled() ? totalApiUsers : filteredLocalUsers.length;
 
   return (
     <div className={`flex flex-col h-full -m-6 ${ds.pageBg}`}>
@@ -469,7 +704,7 @@ const Usuarios = () => {
             <h2 className={`font-bold text-base uppercase tracking-wider ${ds.text}`}>
               Usuarios del Sistema
             </h2>
-            <Badge color="amber">{filteredUsers.length} registrados</Badge>
+            <Badge color="amber">{totalCount} registrados</Badge>
           </div>
           {!canManageUsers && (
             <Badge color="gray">
@@ -477,6 +712,37 @@ const Usuarios = () => {
             </Badge>
           )}
         </div>
+
+        {manualRefreshing && (
+          <div className={`rounded-xl border px-4 py-2.5 text-xs text-center ${ds.cardFlat} ${ds.muted}`}>
+            Consultando usuarios en el servidor…
+          </div>
+        )}
+
+        {banner && (
+          <div
+            role="alert"
+            className={`rounded-xl border px-4 py-2.5 text-xs font-semibold flex items-center justify-between gap-2 ${
+              banner.type === 'error'
+                ? 'border-red-500/30 bg-red-500/10 text-red-400'
+                : 'border-green-500/30 bg-green-500/10 text-green-500'
+            }`}
+          >
+            <span>{banner.message}</span>
+            <button type="button" onClick={() => setBanner(null)} className="hover:opacity-75">
+              <FaTimes size={12} />
+            </button>
+          </div>
+        )}
+
+        {!banner && isApiEnabled() && usuariosQuery.error && (
+          <div
+            role="alert"
+            className="rounded-xl border border-red-500/30 bg-red-500/10 text-red-400 px-4 py-2.5 text-xs font-semibold"
+          >
+            {formatApiError(usuariosQuery.error, 'No se pudieron cargar los usuarios.')}
+          </div>
+        )}
 
         {/* Filters Bar */}
         <Card padding="sm" className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -486,7 +752,10 @@ const Usuarios = () => {
               leftIcon={<FaSearch size={13} />}
               placeholder="Buscar por nombre, correo o documento..."
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setCurrentPage(1);
+              }}
             />
           </div>
 
@@ -499,7 +768,10 @@ const Usuarios = () => {
               aria-label="Filtrar por sucursal"
               value={sucursalFilter}
               disabled={!isGlobalScope}
-              onChange={(e) => setSucursalFilter(e.target.value)}
+              onChange={(e) => {
+                setSucursalFilter(e.target.value);
+                setCurrentPage(1);
+              }}
               className={`px-3 py-2 border rounded-xl text-xs focus:outline-none focus:ring-1 focus:ring-yellow-500 ${ds.inputCls} disabled:opacity-60`}
             >
               {isGlobalScope && <option value="Todos">Todas las Sucursales</option>}
@@ -511,7 +783,10 @@ const Usuarios = () => {
             <select
               aria-label="Filtrar por rol"
               value={roleFilter}
-              onChange={(e) => setRoleFilter(e.target.value)}
+              onChange={(e) => {
+                setRoleFilter(e.target.value);
+                setCurrentPage(1);
+              }}
               className={`px-3 py-2 border rounded-xl text-xs focus:outline-none focus:ring-1 focus:ring-yellow-500 ${ds.inputCls}`}
             >
               <option value="Todos">Todos los Roles ({roles.length})</option>
@@ -525,7 +800,10 @@ const Usuarios = () => {
             <select
               aria-label="Filtrar por estado"
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setCurrentPage(1);
+              }}
               className={`px-3 py-2 border rounded-xl text-xs focus:outline-none focus:ring-1 focus:ring-yellow-500 ${ds.inputCls}`}
             >
               <option value="Todos">Todos los Estados</option>
@@ -537,130 +815,144 @@ const Usuarios = () => {
 
         {/* Users Table */}
         <Card padding="none" className="overflow-x-auto">
-          {filteredUsers.length === 0 ? (
+          {!loadingApi && displayedUsers.length === 0 ? (
             <EmptyState
               icon={<FaUsers />}
               title="Sin usuarios en esta vista"
               message="Ajusta los filtros de búsqueda, rol o sucursal para visualizar cuentas."
             />
           ) : (
-            <table className="w-full text-left border-collapse min-w-[860px]">
-              <thead>
-                <tr className={`border-b ${ds.divider} ${ds.cardFlat}`}>
-                  <th className={`px-6 py-4 text-xs font-bold uppercase tracking-wider ${ds.muted}`}>Nombre Completo</th>
-                  <th className={`px-6 py-4 text-xs font-bold uppercase tracking-wider ${ds.muted}`}>Documento</th>
-                  <th className={`px-6 py-4 text-xs font-bold uppercase tracking-wider ${ds.muted}`}>Correo</th>
-                  <th className={`px-6 py-4 text-xs font-bold uppercase tracking-wider ${ds.muted}`}>Rol y Alcance</th>
-                  <th className={`px-6 py-4 text-xs font-bold uppercase tracking-wider ${ds.muted}`}>Sucursal</th>
-                  <th className={`px-6 py-4 text-xs font-bold uppercase tracking-wider ${ds.muted}`}>Creado En</th>
-                  <th className={`px-6 py-4 text-xs font-bold uppercase tracking-wider ${ds.muted}`}>Estado</th>
-                  <th className={`px-6 py-4 text-xs font-bold uppercase tracking-wider text-right ${ds.muted}`}>Acciones</th>
-                </tr>
-              </thead>
-              <tbody className={`divide-y ${ds.divider}`}>
-                {filteredUsers.map((u) => {
-                  const roleCode = normalizeRoleId(u.rol || u.role);
-                  const liveRole = rolesById.get(roleCode);
-                  const roleLabel = liveRole?.nombre || u.role || roleCode;
-                  const isRoleGlobal = liveRole ? liveRole.scope === 'GLOBAL' : roleCode === 'MASTER';
-                  const isCustomRole = liveRole ? !liveRole.es_sistema : false;
-                  const isMasterRow = String(u.id) === '1';
+            <>
+              <table className="w-full text-left border-collapse min-w-[860px]">
+                <thead>
+                  <tr className={`border-b ${ds.divider} ${ds.cardFlat}`}>
+                    <th className={`px-6 py-4 text-xs font-bold uppercase tracking-wider ${ds.muted}`}>Nombre Completo</th>
+                    <th className={`px-6 py-4 text-xs font-bold uppercase tracking-wider ${ds.muted}`}>Documento</th>
+                    <th className={`px-6 py-4 text-xs font-bold uppercase tracking-wider ${ds.muted}`}>Correo</th>
+                    <th className={`px-6 py-4 text-xs font-bold uppercase tracking-wider ${ds.muted}`}>Rol y Alcance</th>
+                    <th className={`px-6 py-4 text-xs font-bold uppercase tracking-wider ${ds.muted}`}>Sucursal</th>
+                    <th className={`px-6 py-4 text-xs font-bold uppercase tracking-wider ${ds.muted}`}>Creado En</th>
+                    <th className={`px-6 py-4 text-xs font-bold uppercase tracking-wider ${ds.muted}`}>Estado</th>
+                    <th className={`px-6 py-4 text-xs font-bold uppercase tracking-wider text-right ${ds.muted}`}>Acciones</th>
+                  </tr>
+                </thead>
+                <tbody className={`divide-y ${ds.divider}`}>
+                  {displayedUsers.map((u) => {
+                    const roleCode = normalizeRoleId(u.rol || u.role);
+                    const liveRole = rolesById.get(roleCode);
+                    const roleLabel = liveRole?.nombre || u.role || roleCode;
+                    const isRoleGlobal = liveRole ? liveRole.scope === 'GLOBAL' : roleCode === 'MASTER';
+                    const isCustomRole = liveRole ? !liveRole.es_sistema : false;
+                    const isMasterRow = String(u.id) === '1' || Boolean(u.es_master) || roleCode === 'MASTER';
+                    const isSelfRow = String(u.id) === String(currentUser?.id);
 
-                  return (
-                    <tr key={u.id} className="hover:bg-black/5 dark:hover:bg-white/5 transition-colors">
-                      <td className={`px-6 py-4 text-sm font-semibold ${ds.text}`}>
-                        <div className="flex items-center gap-2">
-                          <span>{u.name}</span>
-                          {isMasterRow && <Badge color="indigo">Principal</Badge>}
-                        </div>
-                      </td>
-                      <td className="px-6 py-4 text-sm font-medium">
-                        <span className={`flex items-center gap-1.5 font-mono ${ds.muted}`}>
-                          <FaIdCard size={12} />
-                          <span className="font-bold text-yellow-600 dark:text-yellow-400 text-xs">
-                            [{u.docType}]
-                          </span>
-                          {u.docNumber}
-                        </span>
-                      </td>
-                      <td className={`px-6 py-4 text-sm font-mono ${ds.text}`}>{u.email}</td>
-                      <td className="px-6 py-4 text-sm">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge color={isCustomRole ? 'teal' : 'amber'}>
-                            {roleLabel}
-                          </Badge>
-                          <Badge color={isRoleGlobal ? 'indigo' : 'blue'}>
-                            {isRoleGlobal ? 'GLOBAL' : 'SUCURSAL'}
-                          </Badge>
-                        </div>
-                      </td>
-                      <td className={`px-6 py-4 text-sm ${ds.text}`}>
-                        {isRoleGlobal ? (
-                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-400">
-                            <FaGlobe size={11} /> Todas las sedes ({u.sucursal})
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1.5 text-xs">
-                            <FaStore size={11} className={ds.muted} /> {u.sucursal}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-6 py-4 text-sm">
-                        <span className={`flex items-center gap-1 text-xs ${ds.muted}`}>
-                          <FaCalendarAlt size={11} /> {u.created_en || '15/01/2025'}
-                        </span>
-                      </td>
-                      <td className="px-6 py-4 text-sm">
-                        <button
-                          type="button"
-                          disabled={!canManageUsers || isMasterRow}
-                          onClick={() => handleToggleStatusClick(u.id, u.status === 'Activo' ? 'Inactivo' : 'Activo')}
-                          className={`px-2.5 py-1 text-xs font-bold rounded-full flex items-center gap-1 transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
-                            u.status === 'Activo'
-                              ? 'bg-green-500/15 text-green-500 hover:bg-green-500/25'
-                              : 'bg-red-500/15 text-red-400 hover:bg-red-500/25'
-                          }`}
-                        >
-                          {u.status === 'Activo' ? (
-                            <>
-                              <FaUserCheck size={11} /> Activo
-                            </>
+                    return (
+                      <tr key={u.id} className="hover:bg-black/5 dark:hover:bg-white/5 transition-colors">
+                        <td className={`px-6 py-4 text-sm font-semibold ${ds.text}`}>
+                          <div className="flex items-center gap-2">
+                            <span>{u.name}</span>
+                            {isMasterRow && <Badge color="indigo">Master</Badge>}
+                          </div>
+                        </td>
+                        <td className="px-6 py-4 text-sm font-medium">
+                          {u.docNumber ? (
+                            <span className={`flex items-center gap-1.5 font-mono ${ds.muted}`}>
+                              <FaIdCard size={12} />
+                              <span className="font-bold text-yellow-600 dark:text-yellow-400 text-xs">
+                                [{u.docType}]
+                              </span>
+                              {u.docNumber}
+                            </span>
                           ) : (
-                            <>
-                              <FaUserTimes size={11} /> Inactivo
-                            </>
+                            <span className={ds.muted}>—</span>
                           )}
-                        </button>
-                      </td>
-                      <td className="px-6 py-4 text-sm text-right">
-                        <div className="flex justify-end gap-2">
-                          {canManageUsers && (!isMasterRow || isMasterSession) && (
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEdit(u)}
-                              className={`p-2 rounded-lg text-xs font-semibold hover:bg-gray-500/15 ${ds.muted}`}
-                              title="Editar Usuario"
-                            >
-                              <FaPencilAlt size={12} />
-                            </button>
+                        </td>
+                        <td className={`px-6 py-4 text-sm font-mono ${ds.text}`}>{u.email}</td>
+                        <td className="px-6 py-4 text-sm">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge color={isCustomRole ? 'teal' : 'amber'}>{roleLabel}</Badge>
+                            <Badge color={isRoleGlobal ? 'indigo' : 'blue'}>
+                              {isRoleGlobal ? 'GLOBAL' : 'SUCURSAL'}
+                            </Badge>
+                          </div>
+                        </td>
+                        <td className={`px-6 py-4 text-sm ${ds.text}`}>
+                          {isRoleGlobal ? (
+                            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-400">
+                              <FaGlobe size={11} /> Todas las sedes ({u.sucursal || 'Global'})
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1.5 text-xs">
+                              <FaStore size={11} className={ds.muted} /> {u.sucursal}
+                            </span>
                           )}
-                          {canManageUsers && !isMasterRow && (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteClick(u.id, u.email)}
-                              className="p-2 rounded-lg text-xs font-semibold bg-red-500/10 hover:bg-red-500/25 text-red-400 transition-colors"
-                              title="Eliminar Usuario"
-                            >
-                              <FaTrash size={12} />
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                        </td>
+                        <td className="px-6 py-4 text-sm">
+                          <span className={`flex items-center gap-1 text-xs ${ds.muted}`}>
+                            <FaCalendarAlt size={11} /> {u.created_en || '—'}
+                          </span>
+                        </td>
+                        <td className="px-6 py-4 text-sm">
+                          <button
+                            type="button"
+                            disabled={!canManageUsers || String(u.id) === '1' || isSelfRow || (isMasterRow && !isMasterSession)}
+                            onClick={() =>
+                              handleToggleStatusClick(u, u.status === 'Activo' ? 'Inactivo' : 'Activo')
+                            }
+                            className={`px-2.5 py-1 text-xs font-bold rounded-full flex items-center gap-1 transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
+                              u.status === 'Activo'
+                                ? 'bg-green-500/15 text-green-500 hover:bg-green-500/25'
+                                : 'bg-red-500/15 text-red-400 hover:bg-red-500/25'
+                            }`}
+                          >
+                            {u.status === 'Activo' ? (
+                              <>
+                                <FaUserCheck size={11} /> Activo
+                              </>
+                            ) : (
+                              <>
+                                <FaUserTimes size={11} /> Inactivo
+                              </>
+                            )}
+                          </button>
+                        </td>
+                        <td className="px-6 py-4 text-sm text-right">
+                          <div className="flex justify-end gap-2">
+                            {canManageUsers && (!isMasterRow || isMasterSession) && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEdit(u)}
+                                className={`p-2 rounded-lg text-xs font-semibold hover:bg-gray-500/15 ${ds.muted}`}
+                                title="Editar Usuario"
+                              >
+                                <FaPencilAlt size={12} />
+                              </button>
+                            )}
+                            {canManageUsers && !isMasterRow && !isApiEnabled() && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteClick(u.id, u.email)}
+                                className="p-2 rounded-lg text-xs font-semibold bg-red-500/10 hover:bg-red-500/25 text-red-400 transition-colors"
+                                title="Eliminar Usuario"
+                              >
+                                <FaTrash size={12} />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              <PaginationBar
+                currentPage={currentPage}
+                totalItems={totalCount}
+                pageSize={PAGE_SIZE}
+                onPageChange={setCurrentPage}
+                itemLabel="usuarios"
+              />
+            </>
           )}
         </Card>
       </div>
@@ -668,11 +960,7 @@ const Usuarios = () => {
       {/* MODAL USER ADD / EDIT */}
       {modalOpen && (
         <div className="fixed inset-0 bg-black/65 flex items-center justify-center z-50 p-4">
-          <Card
-            variant="raised"
-            padding="md"
-            className="w-full max-w-lg max-h-[92vh] overflow-y-auto"
-          >
+          <Card variant="raised" padding="md" className="w-full max-w-lg max-h-[92vh] overflow-y-auto">
             <form onSubmit={handleSaveClick} className="flex flex-col gap-4">
               <div className={`flex justify-between items-center border-b ${ds.divider} pb-3`}>
                 <h3 className={`text-lg font-bold ${ds.text}`}>
@@ -690,7 +978,7 @@ const Usuarios = () => {
               <div className="flex flex-col gap-3">
                 <Input
                   label="Nombre Completo *"
-                  maxLength={60}
+                  maxLength={80}
                   value={form.name}
                   onChange={(e) => setForm((prev) => ({ ...prev, name: e.target.value }))}
                   placeholder="Ej. Ana Torres Quispe"
@@ -704,11 +992,13 @@ const Usuarios = () => {
                     </label>
                     <select
                       value={form.docType}
-                      onChange={(e) => setForm((prev) => ({
-                        ...prev,
-                        docType: e.target.value,
-                        docNumber: '',
-                      }))}
+                      onChange={(e) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          docType: e.target.value,
+                          docNumber: '',
+                        }))
+                      }
                       className={`w-full px-3 py-2.5 border rounded-xl text-sm focus:outline-none ${ds.inputCls}`}
                     >
                       <option value="DNI">DNI</option>
@@ -720,12 +1010,17 @@ const Usuarios = () => {
                       label="Número Documento *"
                       maxLength={form.docType === 'DNI' ? 8 : 9}
                       value={form.docNumber}
-                      onKeyDown={onlyDigitsKey}
-                      onChange={(e) => setForm((prev) => ({
-                        ...prev,
-                        docNumber: e.target.value.replace(/\D/g, ''),
-                      }))}
-                      placeholder={form.docType === 'DNI' ? '8 dígitos' : '9 dígitos'}
+                      onKeyDown={form.docType === 'DNI' ? onlyDigitsKey : undefined}
+                      onChange={(e) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          docNumber:
+                            form.docType === 'CE'
+                              ? e.target.value.replace(/[^A-Za-z0-9]/g, '').toUpperCase()
+                              : e.target.value.replace(/\D/g, ''),
+                        }))
+                      }
+                      placeholder={form.docType === 'DNI' ? '8 dígitos' : '9 caracteres'}
                       error={errors.docNumber}
                     />
                   </div>
@@ -736,10 +1031,12 @@ const Usuarios = () => {
                   maxLength={9}
                   value={form.telefono || ''}
                   onKeyDown={onlyDigitsKey}
-                  onChange={(e) => setForm((prev) => ({
-                    ...prev,
-                    telefono: e.target.value.replace(/\D/g, ''),
-                  }))}
+                  onChange={(e) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      telefono: e.target.value.replace(/\D/g, ''),
+                    }))
+                  }
                   placeholder="9 dígitos"
                   error={errors.telefono}
                 />
@@ -751,11 +1048,11 @@ const Usuarios = () => {
                   <Input
                     label="Correo Electrónico *"
                     type="email"
-                    maxLength={50}
+                    maxLength={100}
                     value={form.email}
                     onChange={(e) => setForm((prev) => ({ ...prev, email: e.target.value }))}
                     placeholder="Ej. contabilidad@ersoft.com"
-                    disabled={Boolean(editingUser && String(editingUser.id) === '1')}
+                    disabled={Boolean(editingUser && (String(editingUser.id) === '1' || isApiEnabled()))}
                     error={errors.email}
                   />
                   <Input
@@ -763,7 +1060,7 @@ const Usuarios = () => {
                     type="password"
                     value={form.password}
                     onChange={(e) => setForm((prev) => ({ ...prev, password: e.target.value }))}
-                    placeholder={editingUser ? 'Dejar vacío para conservar actual' : '••••••••'}
+                    placeholder={editingUser ? 'Dejar vacío para conservar actual' : 'Mínimo 8 caracteres'}
                     error={errors.password}
                   />
                 </Card>
@@ -786,7 +1083,7 @@ const Usuarios = () => {
                         </option>
                       ))}
                       {form.roleId && !rolesById.has(form.roleId) && (
-                        <option value={form.roleId}>{form.roleId} (Rol no encontrado)</option>
+                        <option value={form.roleId}>{form.roleId}</option>
                       )}
                     </select>
                     {errors.roleId && <p className="text-red-400 text-xs">{errors.roleId}</p>}
@@ -849,7 +1146,7 @@ const Usuarios = () => {
                       <select
                         value={form.status}
                         onChange={(e) => setForm((prev) => ({ ...prev, status: e.target.value }))}
-                        disabled={String(editingUser.id) === '1'}
+                        disabled={String(editingUser.id) === '1' || String(editingUser.id) === String(currentUser?.id)}
                         className={`w-full px-3 py-2.5 border rounded-xl text-sm focus:outline-none ${ds.inputCls} disabled:opacity-60`}
                       >
                         <option value="Activo">Activo</option>

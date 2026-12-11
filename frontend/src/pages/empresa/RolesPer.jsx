@@ -2,7 +2,10 @@ import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useDS } from '../../hooks/useDS';
+import { useRolesQuery, useUsuariosQuery } from '../../hooks/useIamQueries';
 import { usePermission } from '../../hooks/usePermission';
+import { isApiEnabled } from '../../services/apiClient';
+import { formatApiError } from '../../services/iamService';
 import {
   DEFAULT_USUARIOS_SEED,
   PERMISSION_CATALOG,
@@ -47,11 +50,11 @@ const ROLE_TEMPLATES = [
   {
     label: 'Contador / Finanzas',
     nombre: 'Contador / Finanzas',
-    descripcion: 'Control contable de CxC, CxP, conciliación bancaria, Estado de Resultados y auditoría.',
-    scope: 'GLOBAL',
+    descripcion: 'Control contable de CxC, CxP, conciliación bancaria, Estado de Resultados y auditoría de sucursal.',
+    scope: 'SUCURSAL',
     cloneFromId: 'CAJERO',
     presetModules: {
-      alcance: ['GLOBAL'],
+      alcance: ['SUCURSAL'],
       perfil: ['VER', 'EDITAR_DATOS', 'EDITAR_ACCESO'],
       tbf: ['VER', 'DESCARGAR_CPE', 'CONSULTAR_SUNAT'],
       tesoreria: [
@@ -71,7 +74,7 @@ const ROLE_TEMPLATES = [
       ],
       graficos: ['ACCESO', 'RESUMEN_EJECUTIVO', 'FINANZAS_PL', 'TESORERIA_LIQUIDEZ'],
       calendario: ['VER_GLOBAL', 'VER_SUCURSAL', 'REPROGRAMAR_FINANZAS'],
-      auditoria: ['VER_SUCURSAL', 'VER_GLOBAL', 'INSPECCIONAR_JSON', 'EXPORTAR_BITACORA'],
+      auditoria: ['VER_SUCURSAL', 'INSPECCIONAR_JSON', 'EXPORTAR_BITACORA'],
     },
   },
   {
@@ -100,11 +103,11 @@ const ROLE_TEMPLATES = [
   {
     label: 'Auditor Interno',
     nombre: 'Auditor Interno',
-    descripcion: 'Supervisión transversal en modo lectura de comprobantes, Kardex, tesorería y bitácora.',
-    scope: 'GLOBAL',
+    descripcion: 'Supervisión en modo lectura de comprobantes, Kardex, tesorería y bitácora de la sede.',
+    scope: 'SUCURSAL',
     cloneFromId: 'none',
     presetModules: {
-      alcance: ['GLOBAL'],
+      alcance: ['SUCURSAL'],
       perfil: ['VER'],
       caja: ['VER', 'FILTROS_CAJA_ADMIN'],
       tbf: ['VER', 'DESCARGAR_CPE', 'CONSULTAR_SUNAT'],
@@ -112,7 +115,7 @@ const ROLE_TEMPLATES = [
       logistica: ['VER_KARDEX', 'VER_TRASPASOS'],
       tesoreria: ['VER_CXC', 'VER_CXP', 'VER_BALANCE_INICIAL', 'VER_CUENTAS_BANCOS', 'VER_PL', 'EXPORTAR_PL'],
       graficos: ['ACCESO', 'RESUMEN_EJECUTIVO', 'FINANZAS_PL', 'TESORERIA_LIQUIDEZ', 'INVENTARIO_COMERCIAL', 'CLIENTES_CRM'],
-      auditoria: ['VER_SUCURSAL', 'VER_GLOBAL', 'INSPECCIONAR_JSON', 'EXPORTAR_BITACORA'],
+      auditoria: ['VER_SUCURSAL', 'INSPECCIONAR_JSON', 'EXPORTAR_BITACORA'],
     },
   },
 ];
@@ -144,14 +147,21 @@ const loadStoredUsuarios = () => {
 const PasswordModal = ({ title = 'Confirmar Identidad', subtitle, onConfirm, onCancel, ds }) => {
   const [pwd, setPwd] = useState('');
   const [error, setError] = useState('');
-  const { verifyPassword } = useAuth();
+  const [checking, setChecking] = useState(false);
+  const { verifyPasswordAsync } = useAuth();
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (verifyPassword(pwd)) {
-      onConfirm();
-    } else {
-      setError('Contraseña incorrecta. Verifica tus credenciales.');
+    setChecking(true);
+    try {
+      const ok = await verifyPasswordAsync(pwd);
+      if (ok) {
+        await onConfirm();
+      } else {
+        setError('Contraseña incorrecta. Verifica tus credenciales.');
+      }
+    } finally {
+      setChecking(false);
     }
   };
 
@@ -187,16 +197,17 @@ const PasswordModal = ({ title = 'Confirmar Identidad', subtitle, onConfirm, onC
             filled
           />
           <div className="flex gap-3">
-            <Btn type="button" variant="secondary" fullWidth size="sm" onClick={onCancel}>
+            <Btn type="button" variant="secondary" fullWidth size="sm" onClick={onCancel} disabled={checking}>
               Cancelar
             </Btn>
             <Btn
               type="submit"
               fullWidth
               size="sm"
+              disabled={checking}
               className="!bg-yellow-500 !text-black hover:!bg-yellow-400"
             >
-              Confirmar
+              {checking ? 'Guardando…' : 'Confirmar'}
             </Btn>
           </div>
         </form>
@@ -210,7 +221,6 @@ const RoleFormModal = ({
   initialCloneId = 'none',
   targetRole = null,
   existingRoles = [],
-  isMasterUser = false,
   onClose,
   onSubmitRole,
   ds,
@@ -226,24 +236,18 @@ const RoleFormModal = ({
   const [copyFrom, setCopyFrom] = useState(() => (
     isEdit ? 'keep' : (initialCloneId || 'none')
   ));
-  const [scope, setScope] = useState(() => {
-    if (isEdit) return targetRole.scope || 'SUCURSAL';
-    if (initialCloneId && initialCloneId !== 'none') {
-      const src = resolveRoleDefinition(initialCloneId, existingRoles);
-      if (src?.scope === 'GLOBAL' && isMasterUser) return 'GLOBAL';
-    }
-    return 'SUCURSAL';
-  });
+  const [scope, setScope] = useState(() => (
+    isEdit && targetRole.id === 'MASTER' ? 'GLOBAL' : 'SUCURSAL'
+  ));
   const [templatePermissions, setTemplatePermissions] = useState(null);
   const [error, setError] = useState('');
 
   const handleApplyTemplate = (tpl) => {
     setNombre(tpl.nombre);
     setDescripcion(tpl.descripcion);
-    const nextScope = tpl.scope === 'GLOBAL' && isMasterUser ? 'GLOBAL' : 'SUCURSAL';
-    setScope(nextScope);
+    setScope('SUCURSAL');
     setCopyFrom('template');
-    setTemplatePermissions(buildPresetPermissions(tpl.presetModules, nextScope));
+    setTemplatePermissions(buildPresetPermissions(tpl.presetModules, 'SUCURSAL'));
     setError('');
   };
 
@@ -253,7 +257,8 @@ const RoleFormModal = ({
     if (val && val !== 'none') {
       const src = resolveRoleDefinition(val, existingRoles);
       if (src) {
-        setScope(src.scope === 'GLOBAL' && isMasterUser ? 'GLOBAL' : 'SUCURSAL');
+        // Solo MASTER opera en GLOBAL; cualquier rol clonado opera en SUCURSAL.
+        setScope('SUCURSAL');
         if (!descripcion.trim()) {
           setDescripcion(`Basado en el perfil ${src.nombre}.`);
         }
@@ -287,7 +292,12 @@ const RoleFormModal = ({
       return;
     }
 
-    const finalScope = scope === 'GLOBAL' && isMasterUser ? 'GLOBAL' : 'SUCURSAL';
+    if (candidateId === 'MASTER' && !isEdit) {
+      setError('El código MASTER está reservado e inamovible.');
+      return;
+    }
+
+    const finalScope = isEdit && targetRole.id === 'MASTER' ? 'GLOBAL' : 'SUCURSAL';
 
     if (isEdit) {
       onSubmitRole({
@@ -388,19 +398,19 @@ const RoleFormModal = ({
               </label>
               <select
                 aria-label="Alcance del rol"
-                value={scope}
-                disabled={!isMasterUser || (isEdit && targetRole.id === 'MASTER')}
+                value={isEdit && targetRole.id === 'MASTER' ? 'GLOBAL' : scope}
+                disabled
                 onChange={(e) => setScope(e.target.value)}
                 className={`w-full px-3 py-2.5 border rounded-xl text-sm focus:outline-none ${ds.inputCls} disabled:opacity-60`}
               >
                 <option value="SUCURSAL">SUCURSAL (Solo sede asignada)</option>
-                <option value="GLOBAL">GLOBAL (Todas las sucursales)</option>
+                {isEdit && targetRole.id === 'MASTER' && (
+                  <option value="GLOBAL">GLOBAL (Todas las sucursales)</option>
+                )}
               </select>
-              {!isMasterUser && (
-                <span className={`text-[11px] ${ds.muted}`}>
-                  Solo un usuario Master puede otorgar alcance GLOBAL.
-                </span>
-              )}
+              <span className={`text-[11px] ${ds.muted}`}>
+                Solo el rol MASTER posee alcance GLOBAL; los roles operativos y personalizados operan por SUCURSAL.
+              </span>
             </div>
 
             {!isEdit && (
@@ -462,8 +472,30 @@ const RolesPer = () => {
 
   const isMasterUser = user?.rol === 'MASTER' || String(user?.id) === '1';
   const canManageRoles = isMasterUser || can('empresa', 'GESTIONAR_ROLES');
+  const canGestionarUsuarios = can('empresa', 'GESTIONAR_USUARIOS');
 
-  const [usuariosSnapshot, setUsuariosSnapshot] = useState(() => loadStoredUsuarios());
+  const rolesQuery = useRolesQuery();
+  const effectiveRoles = useMemo(
+    () => (isApiEnabled() && Array.isArray(rolesQuery.data) && rolesQuery.data.length > 0
+      ? rolesQuery.data
+      : roles),
+    [roles, rolesQuery.data],
+  );
+
+  const usuariosCountQuery = useUsuariosQuery(
+    { limit: 100, offset: 0 },
+    { enabled: canGestionarUsuarios },
+  );
+
+  const [localUsuariosSnapshot, setLocalUsuariosSnapshot] = useState(() => (
+    isApiEnabled() ? [] : loadStoredUsuarios()
+  ));
+  const usuariosSnapshot = useMemo(
+    () => (isApiEnabled()
+      ? (usuariosCountQuery.data?.items || [])
+      : localUsuariosSnapshot),
+    [localUsuariosSnapshot, usuariosCountQuery.data],
+  );
   const [selectedRoleId, setSelectedRoleId] = useState('ADMINISTRADOR');
 
   // Draft de permisos/alcance por rol cuando el usuario edita checkboxes antes de confirmar guardado
@@ -481,8 +513,8 @@ const RolesPer = () => {
   const [feedbackBanner, setFeedbackBanner] = useState(null);
 
   const activeSavedRole = useMemo(
-    () => resolveRoleDefinition(selectedRoleId, roles) || roles[0] || SYSTEM_ROLES.MASTER,
-    [selectedRoleId, roles],
+    () => resolveRoleDefinition(selectedRoleId, effectiveRoles) || effectiveRoles[0] || SYSTEM_ROLES.MASTER,
+    [selectedRoleId, effectiveRoles],
   );
 
   const currentRoleView = useMemo(() => {
@@ -504,10 +536,11 @@ const RolesPer = () => {
     );
   }, [draftsByRole, activeSavedRole]);
 
-  // ¿El usuario actual puede editar el rol seleccionado?
+  // ¿El usuario actual puede editar el rol seleccionado? (MASTER es inamovible en BD y API)
   const isRoleReadOnly = useMemo(() => {
     if (!canManageRoles) return true;
-    if ((activeSavedRole.id === 'MASTER' || activeSavedRole.id === 'ADMINISTRADOR') && !isMasterUser) {
+    if (activeSavedRole.id === 'MASTER') return true;
+    if (activeSavedRole.id === 'ADMINISTRADOR' && !isMasterUser) {
       return true;
     }
     return false;
@@ -515,11 +548,11 @@ const RolesPer = () => {
 
   const userCountsByRole = useMemo(() => {
     const counts = {};
-    roles.forEach((r) => {
+    effectiveRoles.forEach((r) => {
       counts[r.id] = countUsersForRole(r, usuariosSnapshot);
     });
     return counts;
-  }, [roles, usuariosSnapshot]);
+  }, [effectiveRoles, usuariosSnapshot]);
 
   const selectedRoleAssignedUsers = userCountsByRole[activeSavedRole.id] || 0;
   const selectedStats = useMemo(() => getRolePermissionStats(currentRoleView), [currentRoleView]);
@@ -535,10 +568,26 @@ const RolesPer = () => {
     setFeedbackBanner({ type, message });
   };
 
-  const handleRefreshAll = () => {
-    if (refreshRoles) refreshRoles();
-    setUsuariosSnapshot(loadStoredUsuarios());
-    notify('info', 'Roles y asignaciones sincronizados desde almacenamiento local.');
+  const handleRefreshAll = async () => {
+    try {
+      if (isApiEnabled()) {
+        await Promise.all([
+          refreshRoles ? refreshRoles() : rolesQuery.refetch({ throwOnError: true }),
+          ...(canGestionarUsuarios ? [usuariosCountQuery.refetch()] : []),
+        ]);
+      } else {
+        if (refreshRoles) await refreshRoles();
+        setLocalUsuariosSnapshot(loadStoredUsuarios());
+      }
+      notify(
+        'info',
+        isApiEnabled()
+          ? 'Roles y asignaciones sincronizados desde el servidor.'
+          : 'Roles y asignaciones sincronizados desde almacenamiento local.',
+      );
+    } catch (err) {
+      notify('error', formatApiError(err, 'No se pudieron sincronizar los roles.'));
+    }
   };
 
   const updateDraftForCurrentRole = (updater) => {
@@ -571,16 +620,8 @@ const RolesPer = () => {
       return;
     }
 
-    // Sincronía especial en `alcance`: GLOBAL vs SUCURSAL son mutuamente excluyentes
+    // En BD (ck_rol_master_gobernanza), solo MASTER tiene alcance GLOBAL; demás roles operan en SUCURSAL
     if (moduleKey === 'alcance' && (actionKey === 'GLOBAL' || actionKey === 'SUCURSAL')) {
-      if (activeSavedRole.id === 'MASTER') return;
-      if (actionKey === 'GLOBAL' && !isMasterUser) return;
-      const targetScope = actionKey === 'GLOBAL' ? 'GLOBAL' : 'SUCURSAL';
-      updateDraftForCurrentRole((draft) => ({
-        ...draft,
-        scope: targetScope,
-        permissions: buildCatalogPermissions(draft.permissions, targetScope),
-      }));
       return;
     }
 
@@ -660,15 +701,15 @@ const RolesPer = () => {
     }
   };
 
-  const executeConfirmedSecurityAction = () => {
+  const executeConfirmedSecurityAction = async () => {
     const action = pendingSecurityAction;
     setPendingSecurityAction(null);
     if (!action) return;
 
     try {
       if (action.type === 'save_permissions') {
-        const saved = updateRole(action.roleId, {
-          scope: action.scope,
+        const saved = await updateRole(action.roleId, {
+          scope: action.roleId === 'MASTER' ? 'GLOBAL' : 'SUCURSAL',
           permissions: action.permissions,
         });
         setDraftsByRole((prev) => {
@@ -678,13 +719,17 @@ const RolesPer = () => {
         });
         notify('success', `Permisos de "${saved.nombre}" actualizados y sincronizados en vivo.`);
       } else if (action.type === 'create_role') {
-        const created = createRole(action.payload);
+        const created = await createRole({ ...action.payload, scope: 'SUCURSAL' });
         setSelectedRoleId(created.id);
         setRoleModal(null);
         notify('success', `Rol personalizado "${created.nombre}" creado correctamente.`);
       } else if (action.type === 'edit_metadata') {
-        const { roleId, nombre, descripcion, scope } = action.payload;
-        const updated = updateRole(roleId, { nombre, descripcion, scope });
+        const { roleId, nombre, descripcion } = action.payload;
+        const updated = await updateRole(roleId, {
+          nombre,
+          descripcion,
+          scope: roleId === 'MASTER' ? 'GLOBAL' : 'SUCURSAL',
+        });
         setDraftsByRole((prev) => {
           if (!prev[roleId]) return prev;
           return {
@@ -699,7 +744,7 @@ const RolesPer = () => {
         setRoleModal(null);
         notify('success', `Configuración del rol "${updated.nombre}" actualizada.`);
       } else if (action.type === 'delete_role') {
-        deleteRole(action.roleId, usuariosSnapshot);
+        await deleteRole(action.roleId, usuariosSnapshot);
         setDraftsByRole((prev) => {
           const next = { ...prev };
           delete next[action.roleId];
@@ -709,7 +754,7 @@ const RolesPer = () => {
         notify('success', `El rol "${action.roleName}" fue eliminado del sistema.`);
       }
     } catch (err) {
-      notify('error', err?.message || 'Ocurrió un error al procesar el cambio de seguridad.');
+      notify('error', formatApiError(err, 'Ocurrió un error al procesar el cambio de seguridad.'));
     }
   };
 
@@ -775,7 +820,7 @@ const RolesPer = () => {
                 onClick={() => setRoleModal({ mode: 'create', cloneFromId: 'none' })}
                 className="!rounded-xl"
               >
-                + Nuevo Rol
+                Nuevo Rol
               </Btn>
             )}
             {hasUnsavedChanges && (
@@ -1237,8 +1282,7 @@ const RolesPer = () => {
                                 || (mod.codigo === 'alcance' && act.codigo === 'SUCURSAL')
                               );
                             const isGlobalRestricted = mod.codigo === 'alcance'
-                              && act.codigo === 'GLOBAL'
-                              && !isMasterUser;
+                              && (act.codigo === 'GLOBAL' || act.codigo === 'SUCURSAL');
                             const isDisabled = isRoleReadOnly || isProtectedMasterGov || isGlobalRestricted;
                             const isExclusiveScopeOption = mod.codigo === 'alcance'
                               && (act.codigo === 'GLOBAL' || act.codigo === 'SUCURSAL');
@@ -1307,7 +1351,6 @@ const RolesPer = () => {
           initialCloneId={roleModal.cloneFromId || 'none'}
           targetRole={roleModal.mode === 'edit' ? activeSavedRole : null}
           existingRoles={roles}
-          isMasterUser={isMasterUser}
           onClose={() => setRoleModal(null)}
           onSubmitRole={handleRoleModalSubmit}
           ds={ds}

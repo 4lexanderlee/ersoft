@@ -4,6 +4,7 @@ import { useTheme } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
 import { useInventario } from '../context/InventarioContext';
 import { useDS } from '../hooks/useDS';
+import { usePermission } from '../hooks/usePermission';
 import {
   FaTags, FaPlus, FaPencilAlt, FaTrash, FaTimes, FaSave, FaSearch, FaFilter, FaCalendarAlt, FaGift, FaPercentage, FaReceipt, FaTicketAlt
 } from 'react-icons/fa';
@@ -19,23 +20,22 @@ const DEFAULT_PROMOCIONES = [
   { id: '6', nombre: 'CLIENTES VIP', tipo: 'coupon', valorTipo: '%', valor: 15, codigo: 'VIP2026', sucursales: 'global', estado: 'Activo', aplicaA: 'catalogo', vigenciaDesde: '2026-04-20', vigenciaHasta: '2026-08-30' },
 ];
 
-const DEFAULT_ROLES_PERMISOS = {
-  Administrador: { promociones: { ver: true, crear: true, editar: true, eliminar: true } },
-  Vendedor: { promociones: { ver: true, crear: false, editar: false, eliminar: false } },
-  Cajero: { promociones: { ver: true, crear: false, editar: false, eliminar: false } },
-  Almacenero: { promociones: { ver: false, crear: false, editar: false, eliminar: false } },
-};
-
 const PasswordModal = ({ onConfirm, onCancel, theme, ds }) => {
   const [pwd, setPwd]     = useState('');
   const [error, setError] = useState('');
-  const { login, user }   = useAuth();
+  const [checking, setChecking] = useState(false);
+  const { verifyPasswordAsync } = useAuth();
 
-  const handleSubmit = e => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    const result = login(user.username, pwd);
-    if (result.success) { onConfirm(); }
-    else { setError('Contraseña incorrecta. Inténtalo nuevamente.'); }
+    setChecking(true);
+    try {
+      const ok = await verifyPasswordAsync(pwd);
+      if (ok) { onConfirm(); }
+      else { setError('Contraseña incorrecta. Inténtalo nuevamente.'); }
+    } finally {
+      setChecking(false);
+    }
   };
 
   return (
@@ -61,9 +61,9 @@ const PasswordModal = ({ onConfirm, onCancel, theme, ds }) => {
                 ${theme === 'dark' ? 'border-gray-600 text-gray-300 hover:bg-gray-700' : 'border-gray-300 text-gray-700 hover:bg-gray-100'}`}>
               Cancelar
             </button>
-            <button type="submit"
-              className="flex-1 py-2 rounded-xl bg-green-600 hover:bg-green-500 text-white font-bold transition-colors">
-              Confirmar
+            <button type="submit" disabled={checking}
+              className="flex-1 py-2 rounded-xl bg-green-600 hover:bg-green-500 text-white font-bold transition-colors disabled:opacity-60">
+              {checking ? 'Verificando…' : 'Confirmar'}
             </button>
           </div>
         </form>
@@ -76,6 +76,7 @@ const Promociones = () => {
   const ds = useDS();
   const { theme } = useTheme();
   const { user } = useAuth();
+  const { can, isGlobalScope, effectiveSucursalId } = usePermission();
   const navigate = useNavigate();
   const { productos, categorias } = useInventario();
 
@@ -139,25 +140,13 @@ const Promociones = () => {
     setDraggedId(null);
   };
 
-  // Check user permissions dynamically
-  const [userPerms, setUserPerms] = useState({ ver: true, crear: false, editar: false, eliminar: false });
-
-  useEffect(() => {
-    if (user) {
-      if (user.role === 'Master') {
-        setUserPerms({ ver: true, crear: true, editar: true, eliminar: true });
-      } else {
-        try {
-          const saved = localStorage.getItem('ersoft_roles_permisos');
-          const rolesPermisos = saved ? JSON.parse(saved) : {};
-          const r = rolesPermisos[user.role] || {};
-          setUserPerms(r.promociones || { ver: true, crear: false, editar: false, eliminar: false });
-        } catch (e) {
-          console.error(e);
-        }
-      }
-    }
-  }, [user]);
+  // Permisos reactivos desde el catálogo oficial de 14 módulos RBAC
+  const userPerms = {
+    ver: can('promociones', 'VER'),
+    crear: can('promociones', 'CREAR'),
+    editar: can('promociones', 'EDITAR'),
+    eliminar: can('promociones', 'ELIMINAR'),
+  };
 
   useEffect(() => {
     localStorage.setItem('ersoft_promociones', JSON.stringify(promociones));
@@ -220,7 +209,7 @@ const Promociones = () => {
     setEditingPromo(null);
     setForm({
       nombre: '', tipo: 'product', valorTipo: '%', valor: '', codigo: '', 
-      sucursales: user.role === 'Master' ? 'global' : [user.sucursalId],
+      sucursales: isGlobalScope ? 'global' : [String(effectiveSucursalId || user?.sucursalId || '1')],
       estado: 'Activo', aplicaA: 'catalogo', aplicaId: '',
       vigenciaDesde: '', vigenciaHasta: '', qtyX: '', qtyY: '', qtyTipo: 'gratis',
       qtyDescuento: '', minCompra: ''
@@ -302,9 +291,10 @@ const Promociones = () => {
                         (Array.isArray(p.sucursales) && p.sucursales.includes(sucursalFilter));
     } else {
       // Regular users only see promotions matching their branch or global ones
-      if (user && user.role !== 'Master') {
+      if (user && !isGlobalScope) {
+        const branchTarget = String(effectiveSucursalId || user.sucursalId || '');
         matchesSucursal = p.sucursales === 'global' || 
-                          (Array.isArray(p.sucursales) && p.sucursales.includes(user.sucursalId));
+                          (Array.isArray(p.sucursales) && p.sucursales.map(String).includes(branchTarget));
       }
     }
 
@@ -396,7 +386,7 @@ const Promociones = () => {
             </div>
 
             {/* Sucursal filter */}
-            {user?.role === 'Master' ? (
+            {isGlobalScope ? (
               <select
                 value={sucursalFilter}
                 onChange={e => setSucursalFilter(e.target.value)}
