@@ -562,6 +562,36 @@ async def update_empresa_service(
             detail="Empresa titular no encontrada.",
         )
 
+    cur_ruta = (empresa.nubefact_ruta_api or "").strip() or None
+    new_ruta = (payload.nubefact_ruta_api or "").strip() or None
+    cur_sol = (empresa.usuario_sol_secundario or "").strip() or None
+    new_sol = (payload.usuario_sol_secundario or "").strip() or None
+    cur_token = (empresa.nubefact_token or "").strip() or None
+    token_changed = (
+        payload.nubefact_token is not None and payload.nubefact_token != cur_token
+    )
+
+    touches_sensitive_billing = (
+        payload.modo_facturacion != empresa.modo_facturacion
+        or new_ruta != cur_ruta
+        or token_changed
+        or new_sol != cur_sol
+        or bool(payload.enviar_automaticamente_a_la_sunat)
+        != bool(empresa.enviar_automaticamente_a_la_sunat)
+        or bool(payload.enviar_automaticamente_al_cliente)
+        != bool(empresa.enviar_automaticamente_al_cliente)
+    )
+    if touches_sensitive_billing and not user.has_permission(
+        "empresa", "CONFIGURAR_NUBEFACT"
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Permiso insuficiente: se requiere 'empresa.CONFIGURAR_NUBEFACT' "
+                "para modificar modo_facturacion o credenciales PSE / Portal SOL."
+            ),
+        )
+
     effective_token = (
         payload.nubefact_token
         if payload.nubefact_token is not None

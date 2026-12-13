@@ -234,3 +234,92 @@ def test_sanitize_audit_payload_masks_secrets_but_preserves_booleans() -> None:
     assert sanitized["tiene_nubefact_token"] is True
     assert sanitized["nested"]["password_hash"] == REDACTED_VALUE
     assert sanitized["nested"]["activo"] is True
+
+
+# =============================================================================
+# Permiso granular empresa.CONFIGURAR_NUBEFACT (Etapa 3A — Bloque 0.3)
+# =============================================================================
+def _ctx_sin_configurar_nubefact(master_ctx: AuthContext) -> AuthContext:
+    return master_ctx.model_copy(
+        update={
+            "es_master": False,
+            "rol_codigo": "ADMINISTRADOR",
+            "alcance": "SUCURSAL",
+            "permisos_json": {
+                "empresa": {"ACCESO": True, "EDITAR_DATOS_UBI": True},
+            },
+        }
+    )
+
+
+_BASE_EMPRESA_PAYLOAD: dict[str, Any] = {
+    "tipo_documento_codigo": "RUC",
+    "numero_documento": "20123456789",
+    "razon_social": "ERSOFT Solutions S.A.C.",
+    "direccion": "Av. Pardo y Aliaga 640",
+    "modo_facturacion": "INTERNO_PRE_FORMALIZACION",
+}
+
+
+async def test_put_empresa_requires_configurar_nubefact_for_billing_fields(
+    client: httpx.AsyncClient,
+    master_ctx: AuthContext,
+) -> None:
+    limited_ctx = _ctx_sin_configurar_nubefact(master_ctx)
+    empresa = make_empresa()
+    db_mock, _ = _build_empresa_db(empresa)
+    app.dependency_overrides[get_current_user] = lambda: limited_ctx
+    app.dependency_overrides[get_db] = lambda: db_mock
+
+    # 1. Cambiar modo_facturacion sin CONFIGURAR_NUBEFACT -> 403
+    r_modo = await client.put(
+        "/api/v1/empresa",
+        json={**_BASE_EMPRESA_PAYLOAD, "modo_facturacion": "HIBRIDO_MANUAL_SOL"},
+    )
+    assert r_modo.status_code == 403
+    assert "CONFIGURAR_NUBEFACT" in r_modo.json()["detail"]
+
+    # 2. Cambiar credenciales Nubefact sin el permiso -> 403
+    r_cred = await client.put(
+        "/api/v1/empresa",
+        json={
+            **_BASE_EMPRESA_PAYLOAD,
+            "modo_facturacion": "NUBEFACT_DEMO",
+            "nubefact_ruta_api": "https://api.nubefact.com/api/v1/demo",
+            "nubefact_token": "token-nuevo-123456",
+        },
+    )
+    assert r_cred.status_code == 403
+
+    # 3. Cambiar flags de envío automático sin el permiso -> 403
+    r_flag = await client.put(
+        "/api/v1/empresa",
+        json={**_BASE_EMPRESA_PAYLOAD, "enviar_automaticamente_al_cliente": True},
+    )
+    assert r_flag.status_code == 403
+
+    # 4. Editar solo datos generales (campos de facturación intactos) -> 200
+    r_ok = await client.put(
+        "/api/v1/empresa",
+        json={**_BASE_EMPRESA_PAYLOAD, "direccion": "Calle Nueva 123, Miraflores"},
+    )
+    assert r_ok.status_code == 200, r_ok.text
+
+    # 5. Con el permiso explícito sí puede cambiar el modo de facturación -> 200
+    privileged_ctx = limited_ctx.model_copy(
+        update={
+            "permisos_json": {
+                "empresa": {
+                    "ACCESO": True,
+                    "EDITAR_DATOS_UBI": True,
+                    "CONFIGURAR_NUBEFACT": True,
+                }
+            }
+        }
+    )
+    app.dependency_overrides[get_current_user] = lambda: privileged_ctx
+    r_priv = await client.put(
+        "/api/v1/empresa",
+        json={**_BASE_EMPRESA_PAYLOAD, "modo_facturacion": "HIBRIDO_MANUAL_SOL"},
+    )
+    assert r_priv.status_code == 200, r_priv.text

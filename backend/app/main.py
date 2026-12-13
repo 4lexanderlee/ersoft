@@ -13,7 +13,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.database import engine, get_db
 from app.core.http_client import close_shared_http_client, init_shared_http_client
+from app.modules.catalogo.router import router as catalogo_router
 from app.modules.iam_empresa.router import router as iam_empresa_router
+from app.modules.logistica.router import router as logistica_router
 
 
 @asynccontextmanager
@@ -86,4 +88,6 @@ async def health_check(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
 
 
 api_v1_router.include_router(iam_empresa_router)
+api_v1_router.include_router(catalogo_router)
+api_v1_router.include_router(logistica_router)
 app.include_router(api_v1_router)

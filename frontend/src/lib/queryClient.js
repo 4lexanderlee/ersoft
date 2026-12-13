@@ -6,6 +6,11 @@ export const IAM_STALE_TIMES = {
   OPERATIVOS: 60 * 1000,          // 1 min: usuarios, auditoria (paginados)
 };
 
+export const CATALOGO_STALE_TIMES = {
+  MAESTROS: 5 * 60 * 1000,        // 5 min: categorias, almacenes, lotes
+  OPERATIVOS: 60 * 1000,          // 1 min: productos, servicios, kardex, traspasos
+};
+
 export const iamKeys = {
   me: () => ['auth', 'me'],
 
@@ -25,6 +30,25 @@ export const iamKeys = {
 
   auditoriaAll: () => ['auditoria'],
   auditoriaList: (params = {}) => ['auditoria', 'list', params],
+};
+
+export const catalogoKeys = {
+  categorias: (filters) => (filters ? ['categorias', filters] : ['categorias']),
+  productosAll: () => ['productos'],
+  productosList: (params = {}) => ['productos', 'list', params],
+  productoDetail: (id) => ['productos', 'detail', String(id ?? '')],
+  serviciosAll: () => ['servicios'],
+  serviciosList: (params = {}) => ['servicios', 'list', params],
+};
+
+export const logisticaKeys = {
+  almacenes: (filters) => (filters ? ['almacenes', filters] : ['almacenes']),
+  lotesAll: () => ['lotes'],
+  lotesList: (params = {}) => ['lotes', 'list', params],
+  kardexAll: () => ['kardex'],
+  kardexList: (params = {}) => ['kardex', 'list', params],
+  traspasosAll: () => ['traspasos'],
+  traspasosList: (params = {}) => ['traspasos', 'list', params],
 };
 
 export const queryClient = new QueryClient({

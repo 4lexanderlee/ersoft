@@ -37,7 +37,7 @@ Cada nuevo dominio (`catalogo`, `logistica`, `pos_ventas`, `rendiciones_tesoreri
 - Supabase utiliza **Supavisor en modo Transaction Pooler (puerto 6543)**, el cual no soporta prepared statements persistentes por sesión.
 - Es obligatorio mantener en `create_async_engine`:
   - `connect_args={"statement_cache_size": 0, "prepared_statement_cache_size": 0}`
-  - `pool_pre_ping=True`
+  - `pool_recycle=300`
   - Pool acotado: `pool_size=5`, `max_overflow=10`
 - Toda URL `postgres://` o `postgresql://` en `DATABASE_URL` se normaliza automáticamente a `postgresql+asyncpg://` en `Settings.async_database_url`.
 

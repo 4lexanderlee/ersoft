@@ -1,16 +1,14 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTheme } from '../../context/ThemeContext';
-import { FaTimes, FaBoxOpen, FaTags, FaLayerGroup, FaFileImport, FaWarehouse, FaClipboardList } from 'react-icons/fa';
-
-const ACTIONS = [
-  { label: 'Agregar Producto o Servicio', icon: FaBoxOpen, key: 'add' },
-  { label: 'Árbol de familias y categorías', icon: FaLayerGroup, key: 'categorias' },
-  { label: 'Gestionar Almacenes', icon: FaWarehouse, key: 'almacenes' },
-  { label: 'Crear Lotes', icon: FaLayerGroup, key: 'lotes' },
-  { label: 'Kardex', icon: FaClipboardList, key: 'kardex' },
-  { label: 'Importar dataset (MASIVO)', icon: FaFileImport, key: 'importar' },
-];
+import {
+  FaTimes,
+  FaBoxOpen,
+  FaLayerGroup,
+  FaFileImport,
+  FaWarehouse,
+  FaClipboardList,
+} from 'react-icons/fa';
 
 const ActionMenuPanel = ({ onClose, onSelect, activeTab }) => {
   const { theme } = useTheme();
@@ -20,6 +18,22 @@ const ActionMenuPanel = ({ onClose, onSelect, activeTab }) => {
   const btnCls = theme === 'dark'
     ? 'bg-gray-800 hover:bg-gray-700 border-gray-700 text-white'
     : 'bg-white hover:bg-gray-50 border-gray-300 text-gray-900';
+
+  const actions = [
+    {
+      label:
+        activeTab === 'servicios'
+          ? 'Agregar Servicio'
+          : 'Agregar Producto o Servicio',
+      icon: FaBoxOpen,
+      key: 'add',
+    },
+    { label: 'Árbol de familias y categorías', icon: FaLayerGroup, key: 'categorias' },
+    { label: 'Gestionar Almacenes', icon: FaWarehouse, key: 'almacenes' },
+    { label: 'Crear Lotes', icon: FaLayerGroup, key: 'lotes' },
+    { label: 'Kardex', icon: FaClipboardList, key: 'kardex' },
+    { label: 'Importar dataset (MASIVO)', icon: FaFileImport, key: 'importar' },
+  ];
 
   const handleSelect = (key) => {
     if (key === 'lotes') { onClose(); navigate('/inventario/lotes'); return; }
@@ -32,8 +46,10 @@ const ActionMenuPanel = ({ onClose, onSelect, activeTab }) => {
 
   return (
     <div className={`h-full flex flex-col justify-center px-6 gap-4 ${bg}`}>
-      <button onClick={onClose} className="absolute top-4 right-4 text-gray-400 hover:text-red-400"><FaTimes /></button>
-      {ACTIONS.map(action => (
+      <button onClick={onClose} className="absolute top-4 right-4 text-gray-400 hover:text-red-400">
+        <FaTimes />
+      </button>
+      {actions.map((action) => (
         <button
           key={action.key}
           onClick={() => !action.disabled && handleSelect(action.key)}

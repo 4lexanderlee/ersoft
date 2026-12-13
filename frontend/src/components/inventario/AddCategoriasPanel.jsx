@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { useTheme } from '../../context/ThemeContext';
 import { useInventario } from '../../context/InventarioContext';
 import { useDS } from '../../hooks/useDS';
+import { usePermission } from '../../hooks/usePermission';
+import { formatCatalogoApiError } from '../../services/catalogoService';
 import {
   FaTimes,
   FaPlus,
@@ -15,44 +17,69 @@ import {
   FaCheck,
   FaLayerGroup,
   FaTag,
+  FaExclamationTriangle,
 } from 'react-icons/fa';
 import Btn from '../ui/Btn';
 
 /* ─── Service Category List ──────────────────────────────────────── */
-const ServiceCategoryList = ({ items, newVal, setNew, onAdd, onRemove, theme, ds }) => {
+const ServiceCategoryList = ({
+  items,
+  newVal,
+  setNew,
+  onAdd,
+  onRemove,
+  canManage,
+  busy,
+  theme,
+  ds,
+}) => {
   const itemBg = theme === 'dark'
     ? 'bg-gray-800 border-gray-700 text-gray-200'
     : 'bg-gray-50 border-gray-200 text-gray-700';
 
   return (
     <div className="space-y-2">
-      {items.map(cat => (
+      {items.map((cat) => (
         <div key={cat} className={`flex items-center justify-between px-4 py-2 border rounded-full ${itemBg}`}>
           <span className="text-sm font-medium">{cat}</span>
-          <button
-            type="button"
-            onClick={() => onRemove('servicios', cat)}
-            className="w-6 h-6 rounded-full bg-gray-200 hover:bg-red-100 hover:text-red-500 flex items-center justify-center transition-colors shrink-0 text-gray-700 dark:bg-gray-700 dark:hover:bg-red-900/40 dark:text-gray-300">
-            <FaMinus size={10} />
-          </button>
+          {canManage && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onRemove('servicios', cat)}
+              className="w-6 h-6 rounded-full bg-gray-200 hover:bg-red-100 hover:text-red-500 flex items-center justify-center transition-colors shrink-0 text-gray-700 dark:bg-gray-700 dark:hover:bg-red-900/40 dark:text-gray-300 disabled:opacity-40"
+            >
+              <FaMinus size={10} />
+            </button>
+          )}
         </div>
       ))}
 
-      <div className={`flex items-center gap-2 border rounded-full px-3 py-1.5 ${theme === 'dark' ? 'border-gray-600' : 'border-gray-300'}`}>
-        <input
-          value={newVal}
-          onChange={e => setNew(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); onAdd(); } }}
-          placeholder="Nueva categoría de servicio..."
-          className={`flex-1 bg-transparent text-sm outline-none ${ds.text}`}
-        />
-        <button
-          type="button"
-          onClick={onAdd}
-          className="w-7 h-7 rounded-full bg-yellow-500 hover:bg-yellow-400 flex items-center justify-center shrink-0">
-          <FaPlus size={11} className="text-black" />
-        </button>
-      </div>
+      {canManage && (
+        <div className={`flex items-center gap-2 border rounded-full px-3 py-1.5 ${theme === 'dark' ? 'border-gray-600' : 'border-gray-300'}`}>
+          <input
+            value={newVal}
+            disabled={busy}
+            onChange={(e) => setNew(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                onAdd();
+              }
+            }}
+            placeholder="Nueva categoría de servicio..."
+            className={`flex-1 bg-transparent text-sm outline-none ${ds.text}`}
+          />
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onAdd}
+            className="w-7 h-7 rounded-full bg-yellow-500 hover:bg-yellow-400 flex items-center justify-center shrink-0 disabled:opacity-40"
+          >
+            <FaPlus size={11} className="text-black" />
+          </button>
+        </div>
+      )}
     </div>
   );
 };
@@ -61,6 +88,9 @@ const ServiceCategoryList = ({ items, newVal, setNew, onAdd, onRemove, theme, ds
 const AddCategoriasPanel = ({ onClose }) => {
   const { theme } = useTheme();
   const ds = useDS();
+  const { can } = usePermission();
+  const canManage = can('inventario_catalogo', 'GESTIONAR_FAMILIAS_CATEGORIAS');
+
   const {
     arbolCategorias,
     addFamilia,
@@ -78,71 +108,129 @@ const AddCategoriasPanel = ({ onClose }) => {
   } = useInventario();
 
   const [activeTab, setActiveTab] = useState('arbol'); // 'arbol' | 'servicios'
-
-  // Tree UI state
   const [collapsedFamilias, setCollapsedFamilias] = useState({});
   const [collapsedCategorias, setCollapsedCategorias] = useState({});
 
-  // Add inputs
   const [newFamiliaName, setNewFamiliaName] = useState('');
   const [addingCatFamiliaId, setAddingCatFamiliaId] = useState(null);
   const [newCatName, setNewCatName] = useState('');
-  const [addingSubcatId, setAddingSubcatId] = useState(null); // { familiaId, catId }
+  const [addingSubcatId, setAddingSubcatId] = useState(null);
   const [newSubcatName, setNewSubcatName] = useState('');
 
-  // Editing state
-  const [editingNode, setEditingNode] = useState(null); // { type: 'fam'|'cat'|'sub', id, familiaId, catId, name }
-
-  // Services category state
+  const [editingNode, setEditingNode] = useState(null);
   const [newServ, setNewServ] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [apiAlert, setApiAlert] = useState(null);
+
+  const runMutation = async (fn, fallbackMsg) => {
+    setApiAlert(null);
+    setBusy(true);
+    try {
+      await fn();
+      return true;
+    } catch (err) {
+      setApiAlert(formatCatalogoApiError(err, fallbackMsg));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const toggleFamiliaCollapse = (id) => {
-    setCollapsedFamilias(prev => ({ ...prev, [id]: !prev[id] }));
+    setCollapsedFamilias((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
   const toggleCategoriaCollapse = (id) => {
-    setCollapsedCategorias(prev => ({ ...prev, [id]: !prev[id] }));
+    setCollapsedCategorias((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const handleCreateFamilia = (e) => {
+  const handleCreateFamilia = async (e) => {
     e?.preventDefault();
-    if (!newFamiliaName.trim()) return;
-    addFamilia(newFamiliaName.trim());
-    setNewFamiliaName('');
+    if (!canManage || !newFamiliaName.trim()) return;
+    const name = newFamiliaName.trim();
+    const ok = await runMutation(
+      () => addFamilia(name),
+      'No se pudo crear la familia.',
+    );
+    if (ok) setNewFamiliaName('');
   };
 
-  const handleCreateCategoria = (familiaId) => {
-    if (!newCatName.trim()) return;
-    addCategoriaNode(familiaId, newCatName.trim());
-    setNewCatName('');
-    setAddingCatFamiliaId(null);
-    setCollapsedFamilias(prev => ({ ...prev, [familiaId]: false }));
-  };
-
-  const handleCreateSubcategoria = (familiaId, catId) => {
-    if (!newSubcatName.trim()) return;
-    addSubcategoriaNode(familiaId, catId, newSubcatName.trim());
-    setNewSubcatName('');
-    setAddingSubcatId(null);
-    setCollapsedCategorias(prev => ({ ...prev, [catId]: false }));
-  };
-
-  const handleSaveEdit = () => {
-    if (!editingNode || !editingNode.name.trim()) return;
-    if (editingNode.type === 'fam') {
-      updateFamilia(editingNode.id, editingNode.name.trim());
-    } else if (editingNode.type === 'cat') {
-      updateCategoriaNode(editingNode.familiaId, editingNode.id, editingNode.name.trim());
-    } else if (editingNode.type === 'sub') {
-      updateSubcategoriaNode(editingNode.familiaId, editingNode.catId, editingNode.id, editingNode.name.trim());
+  const handleCreateCategoria = async (familiaId) => {
+    if (!canManage || !newCatName.trim()) return;
+    const name = newCatName.trim();
+    const ok = await runMutation(
+      () => addCategoriaNode(familiaId, name),
+      'No se pudo crear la categoría.',
+    );
+    if (ok) {
+      setNewCatName('');
+      setAddingCatFamiliaId(null);
+      setCollapsedFamilias((prev) => ({ ...prev, [familiaId]: false }));
     }
-    setEditingNode(null);
   };
 
-  const handleAddServ = () => {
-    if (!newServ.trim()) return;
-    addCategoria('servicios', newServ.trim());
-    setNewServ('');
+  const handleCreateSubcategoria = async (familiaId, catId) => {
+    if (!canManage || !newSubcatName.trim()) return;
+    const name = newSubcatName.trim();
+    const ok = await runMutation(
+      () => addSubcategoriaNode(familiaId, catId, name),
+      'No se pudo crear la subcategoría.',
+    );
+    if (ok) {
+      setNewSubcatName('');
+      setAddingSubcatId(null);
+      setCollapsedCategorias((prev) => ({ ...prev, [catId]: false }));
+    }
+  };
+
+  const handleSaveEdit = async () => {
+    if (!canManage || !editingNode || !editingNode.name.trim()) return;
+    const cleanName = editingNode.name.trim();
+    const ok = await runMutation(() => {
+      if (editingNode.type === 'fam') {
+        return updateFamilia(editingNode.id, cleanName);
+      }
+      if (editingNode.type === 'cat') {
+        return updateCategoriaNode(editingNode.familiaId, editingNode.id, cleanName);
+      }
+      if (editingNode.type === 'sub') {
+        return updateSubcategoriaNode(
+          editingNode.familiaId,
+          editingNode.catId,
+          editingNode.id,
+          cleanName,
+        );
+      }
+      return null;
+    }, 'No se pudo actualizar el nodo de categoría.');
+    if (ok) setEditingNode(null);
+  };
+
+  const handleDeleteNode = async (fn, confirmText) => {
+    if (!canManage) return;
+    if (!window.confirm(confirmText)) return;
+    await runMutation(
+      fn,
+      'No se pudo eliminar el nodo porque tiene hijos o productos/servicios asociados.',
+    );
+  };
+
+  const handleAddServ = async () => {
+    if (!canManage || !newServ.trim()) return;
+    const clean = newServ.trim();
+    const ok = await runMutation(
+      () => addCategoria('servicios', clean),
+      'No se pudo crear la categoría de servicio.',
+    );
+    if (ok) setNewServ('');
+  };
+
+  const handleRemoveServ = async (tipo, cat) => {
+    if (!canManage) return;
+    await runMutation(
+      () => removeCategoria(tipo, cat),
+      'No se pudo eliminar la categoría porque tiene registros asociados.',
+    );
   };
 
   return (
@@ -162,18 +250,18 @@ const AddCategoriasPanel = ({ onClose }) => {
       <div className="flex border-b border-gray-200 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-800/30">
         <button
           type="button"
-          onClick={() => setActiveTab('arbol')}
+          onClick={() => { setActiveTab('arbol'); setApiAlert(null); }}
           className={`flex-1 py-3 text-xs font-bold uppercase tracking-wider transition-colors border-b-2 ${
             activeTab === 'arbol'
               ? 'border-yellow-500 text-yellow-500 bg-yellow-500/5'
               : 'border-transparent text-gray-500 hover:text-gray-700 dark:hover:text-gray-300'
           }`}
         >
-          Árbol de 3 Niveles (Productos)
+          Árbol de 3 Niveles (Catálogo)
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab('servicios')}
+          onClick={() => { setActiveTab('servicios'); setApiAlert(null); }}
           className={`flex-1 py-3 text-xs font-bold uppercase tracking-wider transition-colors border-b-2 ${
             activeTab === 'servicios'
               ? 'border-yellow-500 text-yellow-500 bg-yellow-500/5'
@@ -186,33 +274,76 @@ const AddCategoriasPanel = ({ onClose }) => {
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+        {apiAlert && (
+          <div
+            role="alert"
+            className={`p-3 rounded-xl border text-xs flex items-start justify-between gap-2 ${
+              theme === 'dark'
+                ? 'bg-red-900/20 border-red-700 text-red-300'
+                : 'bg-red-50 border-red-300 text-red-700'
+            }`}
+          >
+            <div className="flex items-start gap-2">
+              <FaExclamationTriangle className="mt-0.5 shrink-0 text-red-500" />
+              <span>{apiAlert}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setApiAlert(null)}
+              className="text-red-400 hover:text-red-300 font-bold"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
+        {!canManage && (
+          <div className={`p-3 rounded-xl border text-xs ${theme === 'dark' ? 'bg-gray-800 border-gray-700 text-gray-400' : 'bg-gray-100 border-gray-200 text-gray-600'}`}>
+            Modo lectura: tu rol no posee el permiso <strong>GESTIONAR_FAMILIAS_CATEGORIAS</strong>.
+          </div>
+        )}
+
         {activeTab === 'arbol' && (
           <div className="space-y-4">
             {/* Create new Familia Bar */}
-            <form onSubmit={handleCreateFamilia} className={`p-3 rounded-2xl border ${theme === 'dark' ? 'bg-gray-800/60 border-gray-700' : 'bg-gray-50 border-gray-200'}`}>
-              <span className={`block text-xs font-bold uppercase mb-2 ${ds.muted}`}>
-                + Crear Nueva Familia Principal
-              </span>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={newFamiliaName}
-                  onChange={e => setNewFamiliaName(e.target.value)}
-                  placeholder="ej. Textil y Moda, Calzado, Insumos..."
-                  className={`flex-1 px-3 py-2 text-sm rounded-xl border outline-none focus:ring-2 focus:ring-yellow-500 ${ds.inputCls}`}
-                />
-                <Btn type="submit" size="sm" variant="primary" className="bg-yellow-500! text-black! hover:bg-yellow-400!">
-                  Agregar Familia
-                </Btn>
-              </div>
-            </form>
+            {canManage && (
+              <form
+                onSubmit={handleCreateFamilia}
+                className={`p-3 rounded-2xl border ${theme === 'dark' ? 'bg-gray-800/60 border-gray-700' : 'bg-gray-50 border-gray-200'}`}
+              >
+                <span className={`block text-xs font-bold uppercase mb-2 ${ds.muted}`}>
+                  + Crear Nueva Familia Principal
+                </span>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    disabled={busy}
+                    value={newFamiliaName}
+                    onChange={(e) => setNewFamiliaName(e.target.value)}
+                    placeholder="ej. Textil y Moda, Calzado, Servicios..."
+                    className={`flex-1 px-3 py-2 text-sm rounded-xl border outline-none focus:ring-2 focus:ring-yellow-500 ${ds.inputCls}`}
+                  />
+                  <Btn
+                    type="submit"
+                    size="sm"
+                    disabled={busy || !newFamiliaName.trim()}
+                    variant="primary"
+                    className="bg-yellow-500! text-black! hover:bg-yellow-400!"
+                  >
+                    Agregar Familia
+                  </Btn>
+                </div>
+              </form>
+            )}
 
             {/* Tree View */}
             <div className="space-y-3">
               {arbolCategorias.length === 0 ? (
-                <p className={`text-xs text-center py-6 ${ds.muted}`}>No hay familias registradas. Agrega una arriba.</p>
+                <p className={`text-xs text-center py-6 ${ds.muted}`}>
+                  No hay familias registradas. Agrega una arriba.
+                </p>
               ) : (
-                arbolCategorias.map(fam => {
+                arbolCategorias.map((fam) => {
                   const isFamCollapsed = collapsedFamilias[fam.id];
                   const isEditingFam = editingNode?.type === 'fam' && editingNode.id === fam.id;
 
@@ -243,21 +374,26 @@ const AddCategoriasPanel = ({ onClose }) => {
                             <div className="flex items-center gap-1 flex-1">
                               <input
                                 autoFocus
+                                disabled={busy}
                                 value={editingNode.name}
-                                onChange={e => setEditingNode({ ...editingNode, name: e.target.value })}
-                                onKeyDown={e => { if (e.key === 'Enter') handleSaveEdit(); }}
+                                onChange={(e) => setEditingNode({ ...editingNode, name: e.target.value })}
+                                onKeyDown={(e) => { if (e.key === 'Enter') handleSaveEdit(); }}
                                 className={`px-2 py-1 text-sm font-bold border rounded-lg outline-none ${ds.inputCls} flex-1`}
                               />
                               <button
                                 type="button"
+                                disabled={busy}
                                 onClick={handleSaveEdit}
-                                className="p-1.5 text-green-500 hover:bg-green-500/10 rounded-lg">
+                                className="p-1.5 text-green-500 hover:bg-green-500/10 rounded-lg"
+                              >
                                 <FaCheck size={12} />
                               </button>
                               <button
                                 type="button"
+                                disabled={busy}
                                 onClick={() => setEditingNode(null)}
-                                className="p-1.5 text-gray-400 hover:bg-gray-500/10 rounded-lg">
+                                className="p-1.5 text-gray-400 hover:bg-gray-500/10 rounded-lg"
+                              >
                                 <FaTimes size={12} />
                               </button>
                             </div>
@@ -271,11 +407,11 @@ const AddCategoriasPanel = ({ onClose }) => {
                           </span>
                         </div>
 
-                        {/* Familia Action Buttons */}
-                        {!isEditingFam && (
+                        {canManage && !isEditingFam && (
                           <div className="flex items-center gap-1 shrink-0">
                             <button
                               type="button"
+                              disabled={busy}
                               onClick={() => {
                                 setAddingCatFamiliaId(fam.id);
                                 setNewCatName('');
@@ -287,6 +423,7 @@ const AddCategoriasPanel = ({ onClose }) => {
                             </button>
                             <button
                               type="button"
+                              disabled={busy}
                               onClick={() => setEditingNode({ type: 'fam', id: fam.id, name: fam.nombre })}
                               className="p-1.5 text-blue-500 hover:bg-blue-500/10 rounded-lg transition-colors"
                               title="Editar nombre"
@@ -295,11 +432,13 @@ const AddCategoriasPanel = ({ onClose }) => {
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
-                                if (window.confirm(`¿Eliminar la familia "${fam.nombre}" y sus categorías?`)) {
-                                  deleteFamilia(fam.id);
-                                }
-                              }}
+                              disabled={busy}
+                              onClick={() =>
+                                handleDeleteNode(
+                                  () => deleteFamilia(fam.id),
+                                  `¿Eliminar la familia "${fam.nombre}"?`,
+                                )
+                              }
                               className="p-1.5 text-red-500 hover:bg-red-500/10 rounded-lg transition-colors"
                               title="Eliminar familia"
                             >
@@ -310,26 +449,31 @@ const AddCategoriasPanel = ({ onClose }) => {
                       </div>
 
                       {/* Add Categoria inline input */}
-                      {addingCatFamiliaId === fam.id && (
+                      {canManage && addingCatFamiliaId === fam.id && (
                         <div className={`mx-3 mb-2 p-2 rounded-xl border flex gap-2 ${theme === 'dark' ? 'bg-gray-800 border-gray-600' : 'bg-amber-50/50 border-amber-200'}`}>
                           <input
                             autoFocus
+                            disabled={busy}
                             value={newCatName}
-                            onChange={e => setNewCatName(e.target.value)}
-                            onKeyDown={e => { if (e.key === 'Enter') handleCreateCategoria(fam.id); }}
+                            onChange={(e) => setNewCatName(e.target.value)}
+                            onKeyDown={(e) => { if (e.key === 'Enter') handleCreateCategoria(fam.id); }}
                             placeholder="Nombre de la categoría (ej. Polos)..."
                             className={`flex-1 px-3 py-1.5 text-xs rounded-lg border outline-none ${ds.inputCls}`}
                           />
                           <button
                             type="button"
+                            disabled={busy}
                             onClick={() => handleCreateCategoria(fam.id)}
-                            className="px-3 py-1.5 bg-yellow-500 text-black font-bold text-xs rounded-lg hover:bg-yellow-400">
+                            className="px-3 py-1.5 bg-yellow-500 text-black font-bold text-xs rounded-lg hover:bg-yellow-400"
+                          >
                             Guardar
                           </button>
                           <button
                             type="button"
+                            disabled={busy}
                             onClick={() => setAddingCatFamiliaId(null)}
-                            className="px-2 py-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-xs">
+                            className="px-2 py-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-xs"
+                          >
                             Cancelar
                           </button>
                         </div>
@@ -341,7 +485,7 @@ const AddCategoriasPanel = ({ onClose }) => {
                           {(fam.categorias || []).length === 0 ? (
                             <p className={`text-xs italic pl-4 py-1 ${ds.muted}`}>Sin categorías en esta familia.</p>
                           ) : (
-                            fam.categorias.map(cat => {
+                            fam.categorias.map((cat) => {
                               const isCatCollapsed = collapsedCategorias[cat.id];
                               const isEditingCat = editingNode?.type === 'cat' && editingNode.id === cat.id;
                               const isAddingSub = addingSubcatId?.catId === cat.id;
@@ -353,7 +497,6 @@ const AddCategoriasPanel = ({ onClose }) => {
                                     theme === 'dark' ? 'border-gray-700/60 bg-gray-900/40' : 'border-gray-200 bg-gray-50/70'
                                   }`}
                                 >
-                                  {/* Categoria Header */}
                                   <div className="flex items-center justify-between p-2.5 gap-2">
                                     <div className="flex items-center gap-2 flex-1 min-w-0">
                                       <button
@@ -369,21 +512,26 @@ const AddCategoriasPanel = ({ onClose }) => {
                                         <div className="flex items-center gap-1 flex-1">
                                           <input
                                             autoFocus
+                                            disabled={busy}
                                             value={editingNode.name}
-                                            onChange={e => setEditingNode({ ...editingNode, name: e.target.value })}
-                                            onKeyDown={e => { if (e.key === 'Enter') handleSaveEdit(); }}
+                                            onChange={(e) => setEditingNode({ ...editingNode, name: e.target.value })}
+                                            onKeyDown={(e) => { if (e.key === 'Enter') handleSaveEdit(); }}
                                             className={`px-2 py-0.5 text-xs font-semibold border rounded outline-none ${ds.inputCls} flex-1`}
                                           />
                                           <button
                                             type="button"
+                                            disabled={busy}
                                             onClick={handleSaveEdit}
-                                            className="p-1 text-green-500 hover:bg-green-500/10 rounded">
+                                            className="p-1 text-green-500 hover:bg-green-500/10 rounded"
+                                          >
                                             <FaCheck size={11} />
                                           </button>
                                           <button
                                             type="button"
+                                            disabled={busy}
                                             onClick={() => setEditingNode(null)}
-                                            className="p-1 text-gray-400 hover:bg-gray-500/10 rounded">
+                                            className="p-1 text-gray-400 hover:bg-gray-500/10 rounded"
+                                          >
                                             <FaTimes size={11} />
                                           </button>
                                         </div>
@@ -397,11 +545,11 @@ const AddCategoriasPanel = ({ onClose }) => {
                                       </span>
                                     </div>
 
-                                    {/* Categoria Actions */}
-                                    {!isEditingCat && (
+                                    {canManage && !isEditingCat && (
                                       <div className="flex items-center gap-1 shrink-0">
                                         <button
                                           type="button"
+                                          disabled={busy}
                                           onClick={() => {
                                             setAddingSubcatId({ familiaId: fam.id, catId: cat.id });
                                             setNewSubcatName('');
@@ -413,6 +561,7 @@ const AddCategoriasPanel = ({ onClose }) => {
                                         </button>
                                         <button
                                           type="button"
+                                          disabled={busy}
                                           onClick={() => setEditingNode({ type: 'cat', id: cat.id, familiaId: fam.id, name: cat.nombre })}
                                           className="p-1 text-blue-500 hover:bg-blue-500/10 rounded transition-colors"
                                           title="Editar categoría"
@@ -421,11 +570,13 @@ const AddCategoriasPanel = ({ onClose }) => {
                                         </button>
                                         <button
                                           type="button"
-                                          onClick={() => {
-                                            if (window.confirm(`¿Eliminar la categoría "${cat.nombre}"?`)) {
-                                              deleteCategoriaNode(fam.id, cat.id);
-                                            }
-                                          }}
+                                          disabled={busy}
+                                          onClick={() =>
+                                            handleDeleteNode(
+                                              () => deleteCategoriaNode(fam.id, cat.id),
+                                              `¿Eliminar la categoría "${cat.nombre}"?`,
+                                            )
+                                          }
                                           className="p-1 text-red-500 hover:bg-red-500/10 rounded transition-colors"
                                           title="Eliminar categoría"
                                         >
@@ -435,39 +586,42 @@ const AddCategoriasPanel = ({ onClose }) => {
                                     )}
                                   </div>
 
-                                  {/* Add Subcategoria inline input */}
-                                  {isAddingSub && (
+                                  {canManage && isAddingSub && (
                                     <div className={`mx-3 mb-2 p-2 rounded-lg border flex gap-2 ${theme === 'dark' ? 'bg-gray-800 border-gray-600' : 'bg-white border-amber-200'}`}>
                                       <input
                                         autoFocus
+                                        disabled={busy}
                                         value={newSubcatName}
-                                        onChange={e => setNewSubcatName(e.target.value)}
-                                        onKeyDown={e => { if (e.key === 'Enter') handleCreateSubcategoria(fam.id, cat.id); }}
+                                        onChange={(e) => setNewSubcatName(e.target.value)}
+                                        onKeyDown={(e) => { if (e.key === 'Enter') handleCreateSubcategoria(fam.id, cat.id); }}
                                         placeholder="Nombre subcategoría (ej. Manga Corta)..."
                                         className={`flex-1 px-2.5 py-1 text-xs rounded border outline-none ${ds.inputCls}`}
                                       />
                                       <button
                                         type="button"
+                                        disabled={busy}
                                         onClick={() => handleCreateSubcategoria(fam.id, cat.id)}
-                                        className="px-2.5 py-1 bg-yellow-500 text-black font-bold text-xs rounded hover:bg-yellow-400">
+                                        className="px-2.5 py-1 bg-yellow-500 text-black font-bold text-xs rounded hover:bg-yellow-400"
+                                      >
                                         Guardar
                                       </button>
                                       <button
                                         type="button"
+                                        disabled={busy}
                                         onClick={() => setAddingSubcatId(null)}
-                                        className="px-2 py-1 text-gray-400 hover:text-gray-600 text-xs">
+                                        className="px-2 py-1 text-gray-400 hover:text-gray-600 text-xs"
+                                      >
                                         Cancelar
                                       </button>
                                     </div>
                                   )}
 
-                                  {/* Level 3: Subcategorias */}
                                   {!isCatCollapsed && (
                                     <div className="pl-8 pr-2 pb-2 space-y-1">
                                       {(cat.subcategorias || []).length === 0 ? (
                                         <p className={`text-[11px] italic py-0.5 ${ds.muted}`}>Sin subcategorías.</p>
                                       ) : (
-                                        cat.subcategorias.map(sub => {
+                                        cat.subcategorias.map((sub) => {
                                           const isEditingSub = editingNode?.type === 'sub' && editingNode.id === sub.id;
 
                                           return (
@@ -483,21 +637,26 @@ const AddCategoriasPanel = ({ onClose }) => {
                                                   <div className="flex items-center gap-1 flex-1">
                                                     <input
                                                       autoFocus
+                                                      disabled={busy}
                                                       value={editingNode.name}
-                                                      onChange={e => setEditingNode({ ...editingNode, name: e.target.value })}
-                                                      onKeyDown={e => { if (e.key === 'Enter') handleSaveEdit(); }}
+                                                      onChange={(e) => setEditingNode({ ...editingNode, name: e.target.value })}
+                                                      onKeyDown={(e) => { if (e.key === 'Enter') handleSaveEdit(); }}
                                                       className={`px-2 py-0.5 text-xs border rounded outline-none ${ds.inputCls} flex-1`}
                                                     />
                                                     <button
                                                       type="button"
+                                                      disabled={busy}
                                                       onClick={handleSaveEdit}
-                                                      className="p-1 text-green-500 hover:bg-green-500/10 rounded">
+                                                      className="p-1 text-green-500 hover:bg-green-500/10 rounded"
+                                                    >
                                                       <FaCheck size={10} />
                                                     </button>
                                                     <button
                                                       type="button"
+                                                      disabled={busy}
                                                       onClick={() => setEditingNode(null)}
-                                                      className="p-1 text-gray-400 hover:bg-gray-500/10 rounded">
+                                                      className="p-1 text-gray-400 hover:bg-gray-500/10 rounded"
+                                                    >
                                                       <FaTimes size={10} />
                                                     </button>
                                                   </div>
@@ -506,17 +665,20 @@ const AddCategoriasPanel = ({ onClose }) => {
                                                 )}
                                               </div>
 
-                                              {!isEditingSub && (
+                                              {canManage && !isEditingSub && (
                                                 <div className="flex items-center gap-1 shrink-0">
                                                   <button
                                                     type="button"
-                                                    onClick={() => setEditingNode({
-                                                      type: 'sub',
-                                                      id: sub.id,
-                                                      familiaId: fam.id,
-                                                      catId: cat.id,
-                                                      name: sub.nombre,
-                                                    })}
+                                                    disabled={busy}
+                                                    onClick={() =>
+                                                      setEditingNode({
+                                                        type: 'sub',
+                                                        id: sub.id,
+                                                        familiaId: fam.id,
+                                                        catId: cat.id,
+                                                        name: sub.nombre,
+                                                      })
+                                                    }
                                                     className="p-1 text-blue-500 hover:bg-blue-500/10 rounded transition-colors"
                                                     title="Editar subcategoría"
                                                   >
@@ -524,11 +686,13 @@ const AddCategoriasPanel = ({ onClose }) => {
                                                   </button>
                                                   <button
                                                     type="button"
-                                                    onClick={() => {
-                                                      if (window.confirm(`¿Eliminar la subcategoría "${sub.nombre}"?`)) {
-                                                        deleteSubcategoriaNode(fam.id, cat.id, sub.id);
-                                                      }
-                                                    }}
+                                                    disabled={busy}
+                                                    onClick={() =>
+                                                      handleDeleteNode(
+                                                        () => deleteSubcategoriaNode(fam.id, cat.id, sub.id),
+                                                        `¿Eliminar la subcategoría "${sub.nombre}"?`,
+                                                      )
+                                                    }
                                                     className="p-1 text-red-500 hover:bg-red-500/10 rounded transition-colors"
                                                     title="Eliminar subcategoría"
                                                   >
@@ -565,7 +729,9 @@ const AddCategoriasPanel = ({ onClose }) => {
                 newVal={newServ}
                 setNew={setNewServ}
                 onAdd={handleAddServ}
-                onRemove={removeCategoria}
+                onRemove={handleRemoveServ}
+                canManage={canManage}
+                busy={busy}
                 theme={theme}
                 ds={ds}
               />
@@ -578,4 +744,3 @@ const AddCategoriasPanel = ({ onClose }) => {
 };
 
 export default AddCategoriasPanel;
-

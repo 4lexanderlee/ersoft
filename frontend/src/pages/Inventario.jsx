@@ -1,9 +1,19 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useTheme } from '../context/ThemeContext';
 import { useAuth } from '../context/AuthContext';
 import { useInventario } from '../context/InventarioContext';
 import { useDS } from '../hooks/useDS';
+import {
+  useProductosQuery,
+  useServiciosQuery,
+} from '../hooks/useCatalogoQueries';
+import { usePermission } from '../hooks/usePermission';
+import { isApiEnabled } from '../services/apiClient';
+import {
+  formatCatalogoApiError,
+  formatNullableMoney,
+} from '../services/catalogoService';
 import { getVariantLabel } from '../utils/variantUtils';
 import {
   FaPlus,
@@ -14,15 +24,10 @@ import {
   FaCheckSquare,
   FaTrash,
   FaTh,
-  FaLayerGroup,
-  FaFolder,
-  FaFolderOpen,
-  FaChevronRight,
-  FaChevronDown,
-  FaPencilAlt,
-  FaCheck,
   FaTimes,
-  FaTag,
+  FaPowerOff,
+  FaExclamationTriangle,
+  FaCheckCircle,
 } from 'react-icons/fa';
 import { MdTune } from 'react-icons/md';
 import PageHeader from '../components/ui/PageHeader';
@@ -45,23 +50,51 @@ const PAGE_SIZE = 25;
 
 /* ─── Helpers ───────────────────────────────────────────────────── */
 const getCats = (item) => {
-  if (Array.isArray(item?.categorias)) return item.categorias;
-  if (item?.categoria) return [item.categoria];
-  return [];
+  if (Array.isArray(item?.categorias) && item.categorias.length > 0) {
+    return item.categorias;
+  }
+  const derived = [item?.categoria, item?.familia].filter(Boolean);
+  return [...new Set(derived)];
+};
+
+const sortItems = (list, sortBy) => {
+  if (!sortBy) return list;
+  const arr = [...list];
+  if (sortBy === 'demanda') arr.sort((a, b) => (b.ventas_acumuladas || 0) - (a.ventas_acumuladas || 0));
+  else if (sortBy === 'az') arr.sort((a, b) => String(a.nombre || '').localeCompare(String(b.nombre || '')));
+  else if (sortBy === 'za') arr.sort((a, b) => String(b.nombre || '').localeCompare(String(a.nombre || '')));
+  else if (sortBy === 'priceDsc') arr.sort((a, b) => (Number(b.precio) || 0) - (Number(a.precio) || 0));
+  else if (sortBy === 'priceAsc') arr.sort((a, b) => (Number(a.precio) || 0) - (Number(b.precio) || 0));
+  else if (sortBy === 'stockDsc') arr.sort((a, b) => (Number(b.stock) || 0) - (Number(a.stock) || 0));
+  else if (sortBy === 'stockAsc') arr.sort((a, b) => (Number(a.stock) || 0) - (Number(b.stock) || 0));
+  return arr;
 };
 
 /* ─── Auth Delete Modal ─────────────────────────────────────────── */
-const AuthDeleteModal = ({ theme, ds, onConfirm, onCancel, label = 'este elemento' }) => {
-  const { verifyPassword } = useAuth();
+const AuthDeleteModal = ({
+  theme,
+  ds,
+  onConfirm,
+  onCancel,
+  busy = false,
+  label = 'este elemento',
+}) => {
+  const { verifyPassword, verifyPasswordAsync } = useAuth();
   const [pwd, setPwd] = useState('');
   const [err, setErr] = useState('');
   const inputCls = theme === 'dark'
     ? 'bg-gray-800 border-gray-600 text-white placeholder-gray-500'
     : 'bg-gray-50 border-gray-300 text-gray-900 placeholder-gray-400';
 
-  const handleConfirm = () => {
-    if (!verifyPassword(pwd)) { setErr('Contraseña incorrecta'); return; }
-    onConfirm();
+  const handleConfirm = async () => {
+    const ok = verifyPasswordAsync
+      ? await verifyPasswordAsync(pwd)
+      : verifyPassword(pwd);
+    if (!ok) {
+      setErr('Contraseña incorrecta');
+      return;
+    }
+    await onConfirm();
   };
 
   return (
@@ -72,20 +105,28 @@ const AuthDeleteModal = ({ theme, ds, onConfirm, onCancel, label = 'este element
             <span className="text-2xl">🗑️</span>
           </div>
           <h3 className={`font-bold text-lg ${ds.text}`}>Eliminar</h3>
-          <p className={`text-sm mt-1 ${ds.muted}`}>Confirma con tu contraseña para eliminar <strong>{label}</strong>.</p>
+          <p className={`text-sm mt-1 ${ds.muted}`}>
+            Confirma con tu contraseña para eliminar <strong>{label}</strong>.
+          </p>
         </div>
         {err && <p className="text-red-400 text-sm">{err}</p>}
         <input
           type="password"
           value={pwd}
-          onChange={e => { setPwd(e.target.value); setErr(''); }}
+          disabled={busy}
+          onChange={(e) => { setPwd(e.target.value); setErr(''); }}
+          onKeyDown={(e) => { if (e.key === 'Enter') handleConfirm(); }}
           placeholder="Contraseña"
           autoFocus
           className={`w-full px-4 py-2.5 border rounded-xl text-sm outline-none focus:ring-2 focus:ring-red-500 ${inputCls}`}
         />
         <div className="flex gap-3">
-          <Btn variant="secondary" fullWidth onClick={onCancel}>Cancelar</Btn>
-          <Btn variant="danger" fullWidth onClick={handleConfirm}>Eliminar</Btn>
+          <Btn variant="secondary" fullWidth onClick={onCancel} disabled={busy}>
+            Cancelar
+          </Btn>
+          <Btn variant="danger" fullWidth onClick={handleConfirm} disabled={busy}>
+            {busy ? 'Eliminando…' : 'Eliminar'}
+          </Btn>
         </div>
       </Card>
     </div>
@@ -98,8 +139,11 @@ const CatChips = ({ item, ds }) => {
   if (cats.length === 0) return null;
   return (
     <div className="flex flex-wrap gap-1 justify-center">
-      {cats.map(cat => (
-        <span key={cat} className={`text-xs px-2 py-0.5 rounded-full ${ds.isDark ? 'bg-gray-700 text-gray-400' : 'bg-gray-100 text-gray-500'}`}>
+      {cats.map((cat) => (
+        <span
+          key={cat}
+          className={`text-xs px-2 py-0.5 rounded-full ${ds.isDark ? 'bg-gray-700 text-gray-400' : 'bg-gray-100 text-gray-500'}`}
+        >
           {cat}
         </span>
       ))}
@@ -107,8 +151,8 @@ const CatChips = ({ item, ds }) => {
   );
 };
 
-/* ─── Variants Modal (Inspect Variant Stock) ─────────────────────── */
-const VariantsInspectionModal = ({ product, onClose, theme, ds }) => {
+/* ─── Variants Modal (Inspect Variant Stock & Masked Costs) ─────── */
+const VariantsInspectionModal = ({ product, onClose, canVerCostos, theme, ds }) => {
   if (!product) return null;
   const variantes = product.variantes || [];
 
@@ -143,7 +187,7 @@ const VariantsInspectionModal = ({ product, onClose, theme, ds }) => {
               </tr>
             </thead>
             <tbody>
-              {variantes.map(v => (
+              {variantes.map((v) => (
                 <tr key={v.id} className={`border-t ${theme === 'dark' ? 'border-gray-800 hover:bg-gray-800/40' : 'border-gray-200 hover:bg-gray-50'}`}>
                   <td className="py-2 px-3 font-bold">
                     <Badge color="yellow" size="sm">
@@ -152,8 +196,12 @@ const VariantsInspectionModal = ({ product, onClose, theme, ds }) => {
                   </td>
                   <td className="py-2 px-3 font-mono text-[11px] text-gray-500">{v.sku || '—'}</td>
                   <td className="py-2 px-3 font-mono text-[11px] text-gray-500">{v.barcode || '—'}</td>
-                  <td className="py-2 px-3 text-right font-medium text-gray-400">S/. {parseFloat(v.costo || 0).toFixed(2)}</td>
-                  <td className="py-2 px-3 text-right font-semibold text-green-500">S/. {parseFloat(v.precio || product.precio || 0).toFixed(2)}</td>
+                  <td className="py-2 px-3 text-right font-medium text-gray-400">
+                    {canVerCostos ? formatNullableMoney(v.costo) : 'Restringido'}
+                  </td>
+                  <td className="py-2 px-3 text-right font-semibold text-green-500">
+                    S/. {Number(v.precio ?? product.precio ?? 0).toFixed(2)}
+                  </td>
                   <td className="py-2 px-3 text-right font-bold text-yellow-500">
                     {v.stock} {product.unidadMedida || 'unid'}
                   </td>
@@ -172,15 +220,31 @@ const VariantsInspectionModal = ({ product, onClose, theme, ds }) => {
 };
 
 /* ─── Product Card ─────────────────────────────────────────────── */
-const ProductCard = ({ item, onEdit, onDelete, onInspectVariants, selectMode, isSelected, toggleSelect }) => {
+const ProductCard = ({
+  item,
+  onEdit,
+  onDelete,
+  onToggleEstado,
+  onInspectVariants,
+  canEdit,
+  canDelete,
+  canVerCostos,
+  apiMode,
+  selectMode,
+  isSelected,
+  toggleSelect,
+}) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef(null);
   const ds = useDS();
   const hasVariants = item.variantes && item.variantes.length > 0;
   const isDecimal = item.permite_decimales;
+  const isActive = item.activo !== false;
 
   useEffect(() => {
-    const handler = (e) => { if (menuRef.current && !menuRef.current.contains(e.target)) setMenuOpen(false); };
+    const handler = (e) => {
+      if (menuRef.current && !menuRef.current.contains(e.target)) setMenuOpen(false);
+    };
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
   }, []);
@@ -188,12 +252,15 @@ const ProductCard = ({ item, onEdit, onDelete, onInspectVariants, selectMode, is
   return (
     <Card
       className={`flex flex-col gap-2 relative transition-all cursor-${selectMode ? 'pointer' : 'default'} ${
-        selectMode && isSelected ? 'ring-2 ring-yellow-500/70 border-yellow-500/50' : 'hover:border-yellow-500/30'
+        !isActive ? 'opacity-65' : ''
+      } ${
+        selectMode && isSelected
+          ? 'ring-2 ring-yellow-500/70 border-yellow-500/50'
+          : 'hover:border-yellow-500/30'
       }`}
       padding="sm"
       onClick={selectMode ? () => toggleSelect(item.id) : undefined}
     >
-      {/* Checkbox in selection mode */}
       {selectMode && (
         <div className={`absolute top-2 left-2 z-10 w-5 h-5 rounded border-2 flex items-center justify-center shrink-0 transition-colors ${
           isSelected
@@ -204,39 +271,57 @@ const ProductCard = ({ item, onEdit, onDelete, onInspectVariants, selectMode, is
         </div>
       )}
 
-      {/* 3-dot menu */}
-      {!selectMode && (
+      {!selectMode && (canEdit || canDelete) && (
         <div ref={menuRef} className="absolute top-2 right-2 z-10">
           <button
+            type="button"
             onClick={(e) => { e.stopPropagation(); setMenuOpen(!menuOpen); }}
             className={`p-1.5 rounded-lg hover:bg-black/10 transition-colors ${ds.iconColor}`}
           >
             <FaEllipsisV size={13} />
           </button>
           {menuOpen && (
-            <div className={`absolute right-0 top-8 w-32 rounded-xl border shadow-xl z-20 py-1 ${ds.dropBg}`}>
-              <button
-                onClick={(e) => { e.stopPropagation(); setMenuOpen(false); onEdit(); }}
-                className="w-full text-left px-4 py-2 text-sm flex items-center gap-2 hover:bg-blue-500/10 text-blue-500 transition-colors"
-              >
-                ✏️ Editar
-              </button>
-              <button
-                onClick={(e) => { e.stopPropagation(); setMenuOpen(false); onDelete(); }}
-                className="w-full text-left px-4 py-2 text-sm flex items-center gap-2 hover:bg-red-500/10 text-red-500 transition-colors"
-              >
-                🗑️ Eliminar
-              </button>
+            <div className={`absolute right-0 top-8 w-36 rounded-xl border shadow-xl z-20 py-1 ${ds.dropBg}`}>
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); setMenuOpen(false); onEdit(); }}
+                  className="w-full text-left px-4 py-2 text-xs font-semibold flex items-center gap-2 hover:bg-blue-500/10 text-blue-500 transition-colors"
+                >
+                  ✏️ Editar
+                </button>
+              )}
+              {apiMode && canDelete && (
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); setMenuOpen(false); onToggleEstado(); }}
+                  className="w-full text-left px-4 py-2 text-xs font-semibold flex items-center gap-2 hover:bg-amber-500/10 text-amber-500 transition-colors"
+                >
+                  <FaPowerOff size={11} /> {isActive ? 'Desactivar' : 'Reactivar'}
+                </button>
+              )}
+              {canDelete && (
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); setMenuOpen(false); onDelete(); }}
+                  className="w-full text-left px-4 py-2 text-xs font-semibold flex items-center gap-2 hover:bg-red-500/10 text-red-500 transition-colors"
+                >
+                  🗑️ Eliminar
+                </button>
+              )}
             </div>
           )}
         </div>
       )}
 
-      {/* Header tags: Demanda (ventas) + UM */}
       <div className="flex items-center justify-between pr-7 gap-1">
-        <span className="text-[10px] font-bold text-amber-500 flex items-center gap-1">
-          🔥 {item.ventas_acumuladas || 0} vtas
-        </span>
+        {!isActive ? (
+          <Badge color="gray" size="sm">INACTIVO</Badge>
+        ) : (
+          <span className="text-[10px] font-bold text-amber-500 flex items-center gap-1">
+            🔥 {item.ventas_acumuladas || 0} vtas
+          </span>
+        )}
         <span className={`text-[10px] px-1.5 py-0.5 rounded font-bold uppercase ${
           ds.isDark ? 'bg-gray-700 text-gray-300' : 'bg-gray-100 text-gray-700'
         }`}>
@@ -248,7 +333,6 @@ const ProductCard = ({ item, onEdit, onDelete, onInspectVariants, selectMode, is
         {item.nombre}
       </p>
 
-      {/* Image */}
       <div className={`w-full aspect-square rounded-xl flex items-center justify-center overflow-hidden ${
         ds.isDark ? 'bg-gray-700' : 'bg-gray-100'
       }`}>
@@ -259,18 +343,22 @@ const ProductCard = ({ item, onEdit, onDelete, onInspectVariants, selectMode, is
         )}
       </div>
 
-      {/* Price & Stock */}
       <p className={`text-sm text-center font-bold ${ds.muted}`}>
-        S/. {parseFloat(item.precio || 0).toFixed(2)}
+        S/. {Number(item.precio || 0).toFixed(2)}
       </p>
+
+      {canVerCostos && (
+        <p className={`text-[11px] text-center ${ds.subtle}`}>
+          Costo: {formatNullableMoney(item.costoPromedio ?? item.costo, { placeholder: '—' })}
+        </p>
+      )}
 
       <p className={`text-xs text-center font-semibold ${
         (item.stock ?? 0) <= 0 ? 'text-red-400' : (item.stock ?? 0) <= 5 ? 'text-amber-400' : 'text-green-400'
       }`}>
-        Stock: {isDecimal ? parseFloat(item.stock || 0).toFixed(3) : (item.stock ?? 'N/A')} {item.unidadMedida || ''}
+        Stock: {isDecimal ? Number(item.stock || 0).toFixed(3) : (item.stock ?? 'N/A')} {item.unidadMedida || ''}
       </p>
 
-      {/* Variant badge and inspector toggle */}
       {hasVariants && (
         <button
           type="button"
@@ -287,13 +375,26 @@ const ProductCard = ({ item, onEdit, onDelete, onInspectVariants, selectMode, is
 };
 
 /* ─── Servicio Card ─────────────────────────────────────────────── */
-const ServicioCard = ({ item, onEdit, onDelete, selectMode, isSelected, toggleSelect }) => {
+const ServicioCard = ({
+  item,
+  onEdit,
+  onDelete,
+  onToggleEstado,
+  canManageServicios,
+  apiMode,
+  selectMode,
+  isSelected,
+  toggleSelect,
+}) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef(null);
   const ds = useDS();
+  const isActive = item.activo !== false;
 
   useEffect(() => {
-    const handler = (e) => { if (menuRef.current && !menuRef.current.contains(e.target)) setMenuOpen(false); };
+    const handler = (e) => {
+      if (menuRef.current && !menuRef.current.contains(e.target)) setMenuOpen(false);
+    };
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
   }, []);
@@ -301,12 +402,15 @@ const ServicioCard = ({ item, onEdit, onDelete, selectMode, isSelected, toggleSe
   return (
     <Card
       className={`flex flex-col gap-2 relative transition-all cursor-${selectMode ? 'pointer' : 'default'} ${
-        selectMode && isSelected ? 'ring-2 ring-yellow-500/70 border-yellow-500/50' : 'hover:border-yellow-500/30'
+        !isActive ? 'opacity-65' : ''
+      } ${
+        selectMode && isSelected
+          ? 'ring-2 ring-yellow-500/70 border-yellow-500/50'
+          : 'hover:border-yellow-500/30'
       }`}
       padding="sm"
       onClick={selectMode ? () => toggleSelect(item.id) : undefined}
     >
-      {/* Checkbox in selection mode */}
       {selectMode && (
         <div className={`absolute top-2 left-2 z-10 w-5 h-5 rounded border-2 flex items-center justify-center shrink-0 transition-colors ${
           isSelected
@@ -317,26 +421,37 @@ const ServicioCard = ({ item, onEdit, onDelete, selectMode, isSelected, toggleSe
         </div>
       )}
 
-      {/* 3-dot menu */}
-      {!selectMode && (
+      {!selectMode && canManageServicios && (
         <div ref={menuRef} className="absolute top-2 right-2 z-10">
           <button
+            type="button"
             onClick={(e) => { e.stopPropagation(); setMenuOpen(!menuOpen); }}
             className={`p-1.5 rounded-lg hover:bg-black/10 ${ds.iconColor}`}
           >
             <FaEllipsisV size={13} />
           </button>
           {menuOpen && (
-            <div className={`absolute right-0 top-8 w-32 rounded-xl border shadow-xl z-20 py-1 ${ds.dropBg}`}>
+            <div className={`absolute right-0 top-8 w-36 rounded-xl border shadow-xl z-20 py-1 ${ds.dropBg}`}>
               <button
+                type="button"
                 onClick={(e) => { e.stopPropagation(); setMenuOpen(false); onEdit(); }}
-                className="w-full text-left px-4 py-2 text-sm text-blue-500 hover:bg-blue-500/10"
+                className="w-full text-left px-4 py-2 text-xs font-semibold text-blue-500 hover:bg-blue-500/10"
               >
                 ✏️ Editar
               </button>
+              {apiMode && (
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); setMenuOpen(false); onToggleEstado(); }}
+                  className="w-full text-left px-4 py-2 text-xs font-semibold flex items-center gap-2 text-amber-500 hover:bg-amber-500/10"
+                >
+                  <FaPowerOff size={11} /> {isActive ? 'Desactivar' : 'Reactivar'}
+                </button>
+              )}
               <button
+                type="button"
                 onClick={(e) => { e.stopPropagation(); setMenuOpen(false); onDelete(); }}
-                className="w-full text-left px-4 py-2 text-sm text-red-500 hover:bg-red-500/10"
+                className="w-full text-left px-4 py-2 text-xs font-semibold text-red-500 hover:bg-red-500/10"
               >
                 🗑️ Eliminar
               </button>
@@ -346,11 +461,15 @@ const ServicioCard = ({ item, onEdit, onDelete, selectMode, isSelected, toggleSe
       )}
 
       <div className="flex items-center justify-between pr-7">
-        <span className="text-[10px] font-bold text-amber-500">
-          🔥 {item.ventas_acumuladas || 0} vtas
-        </span>
+        {!isActive ? (
+          <Badge color="gray" size="sm">INACTIVO</Badge>
+        ) : (
+          <span className="text-[10px] font-bold text-amber-500">
+            🔥 {item.ventas_acumuladas || 0} vtas
+          </span>
+        )}
         <span className="text-[10px] font-bold text-indigo-400 bg-indigo-500/10 px-1.5 py-0.5 rounded">
-          SERVICIO
+          SERVICIO (ZZ)
         </span>
       </div>
 
@@ -364,8 +483,12 @@ const ServicioCard = ({ item, onEdit, onDelete, selectMode, isSelected, toggleSe
         </div>
       )}
 
-      <p className={`text-sm text-center font-bold ${ds.muted}`}>S/. {parseFloat(item.precio || 0).toFixed(2)}</p>
-      {item.descripcion && <p className={`text-xs text-center line-clamp-2 ${ds.subtle}`}>{item.descripcion}</p>}
+      <p className={`text-sm text-center font-bold ${ds.muted}`}>
+        S/. {Number(item.precio || 0).toFixed(2)}
+      </p>
+      {item.descripcion && (
+        <p className={`text-xs text-center line-clamp-2 ${ds.subtle}`}>{item.descripcion}</p>
+      )}
       <CatChips item={item} ds={ds} />
     </Card>
   );
@@ -375,28 +498,39 @@ const ServicioCard = ({ item, onEdit, onDelete, selectMode, isSelected, toggleSe
 const FilterPanel = ({
   onClose,
   sortBy,
-  setSortBy,
+  onChangeSort,
   selectedCats,
-  setSelectedCats,
+  onChangeSelectedCats,
   categorias,
+  arbolCategorias,
+  selectedFamiliaId,
+  onChangeFamiliaId,
+  selectedCategoriaId,
+  onChangeCategoriaId,
+  apiMode,
   theme,
   activeTab,
   lotes,
   selectedLote,
-  setSelectedLote,
+  onChangeSelectedLote,
   almacenes,
   selectedWarehouse,
-  setSelectedWarehouse,
-  user,
+  onChangeSelectedWarehouse,
+  isGlobalScope,
+  effectiveSucursalId,
 }) => {
   const panelRef = useRef(null);
   useEffect(() => {
-    const handler = (e) => { if (panelRef.current && !panelRef.current.contains(e.target)) onClose(); };
+    const handler = (e) => {
+      if (panelRef.current && !panelRef.current.contains(e.target)) onClose();
+    };
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
   }, [onClose]);
 
-  const bg = theme === 'dark' ? 'bg-gray-800 border-gray-700 text-white' : 'bg-white border-gray-200 text-gray-800';
+  const bg = theme === 'dark'
+    ? 'bg-gray-800 border-gray-700 text-white'
+    : 'bg-white border-gray-200 text-gray-800';
   const sorts = [
     { label: 'Todos', val: '' },
     { label: '🔥 Demanda (Más Vendidos)', val: 'demanda' },
@@ -408,63 +542,107 @@ const FilterPanel = ({
     { label: 'Stock menor - mayor', val: 'stockAsc' },
   ];
 
-  const toggleCat = (cat) => setSelectedCats(prev =>
-    prev.includes(cat) ? prev.filter(c => c !== cat) : [...prev, cat]
-  );
+  const toggleCat = (cat) =>
+    onChangeSelectedCats(
+      selectedCats.includes(cat)
+        ? selectedCats.filter((c) => c !== cat)
+        : [...selectedCats, cat],
+    );
 
-  const isMaster = user?.role === 'Master' || user?.rol === 'MASTER';
-  const userSucursalId = user?.sucursalId || user?.sucursal_id || '1';
-  const allowedAlmacenes = (almacenes || []).filter(w => isMaster || String(w.sucursalId) === String(userSucursalId));
-  const allowedWarehouseIds = allowedAlmacenes.map(w => w.id);
+  const allowedAlmacenes = (almacenes || []).filter(
+    (w) => isGlobalScope || String(w.sucursalId) === String(effectiveSucursalId || '1'),
+  );
+  const allowedWarehouseIds = allowedAlmacenes.map((w) => String(w.id));
   const filteredLotes = selectedWarehouse
-    ? lotes.filter(l => l.almacenId === Number(selectedWarehouse))
-    : lotes.filter(l => isMaster || allowedWarehouseIds.includes(l.almacenId));
+    ? (lotes || []).filter((l) => String(l.almacenId) === String(selectedWarehouse))
+    : (lotes || []).filter((l) => isGlobalScope || allowedWarehouseIds.includes(String(l.almacenId)));
+
+  const currentFamilia = (arbolCategorias || []).find(
+    (f) => String(f.id) === String(selectedFamiliaId),
+  );
+  const childCategorias = currentFamilia ? currentFamilia.categorias || [] : [];
 
   return (
-    <div ref={panelRef} className={`absolute top-full right-0 mt-1 w-64 rounded-2xl border shadow-2xl z-30 p-4 ${bg}`}>
+    <div ref={panelRef} className={`absolute top-full right-0 mt-1 w-72 rounded-2xl border shadow-2xl z-30 p-4 ${bg}`}>
       <span className="block text-xs font-bold uppercase tracking-wider mb-2 text-yellow-500">
         Ordenar y Filtrar
       </span>
       <div className="space-y-1">
-        {sorts.map(s => (
+        {sorts.map((s) => (
           <label key={s.val} className="flex items-center justify-between py-1 cursor-pointer">
             <span className="text-xs">{s.label}</span>
             <input
               type="radio"
               name="sort"
               checked={sortBy === s.val}
-              onChange={() => setSortBy(s.val)}
+              onChange={() => onChangeSort(s.val)}
               className="accent-yellow-500"
             />
           </label>
         ))}
       </div>
 
-      {categorias.length > 0 && (
-        <div className="mt-3 pt-3 border-t border-gray-200 dark:border-gray-700">
-          <label className="flex items-center justify-between font-semibold text-xs mb-2">
-            Categorías
-            <input
-              type="checkbox"
-              checked={selectedCats.length === 0}
-              onChange={() => setSelectedCats([])}
-              className="accent-yellow-500"
-            />
-          </label>
-          <div className="max-h-36 overflow-y-auto space-y-0.5">
-            {categorias.map(cat => (
-              <label key={cat} className="flex items-center justify-between py-0.5 cursor-pointer">
-                <span className={`text-xs ml-2 ${theme === 'dark' ? 'text-yellow-400' : 'text-yellow-600'}`}>{cat}</span>
-                <input
-                  type="checkbox"
-                  checked={selectedCats.includes(cat)}
-                  onChange={() => toggleCat(cat)}
-                  className="accent-yellow-500"
-                />
-              </label>
-            ))}
+      {apiMode ? (
+        <div className="mt-3 pt-3 border-t border-gray-200 dark:border-gray-700 space-y-2">
+          <div>
+            <label className="block font-semibold text-xs mb-1">Familia</label>
+            <select
+              value={selectedFamiliaId}
+              onChange={(e) => {
+                onChangeFamiliaId(e.target.value);
+                onChangeCategoriaId('');
+              }}
+              className={`w-full text-xs px-2 py-1.5 border rounded-lg ${theme === 'dark' ? 'bg-gray-700 border-gray-600 text-white' : 'bg-gray-50 border-gray-300 text-gray-900'} outline-none`}
+            >
+              <option value="">Todas las familias</option>
+              {(arbolCategorias || []).map((f) => (
+                <option key={f.id} value={f.id}>{f.nombre}</option>
+              ))}
+            </select>
           </div>
+          {childCategorias.length > 0 && (
+            <div>
+              <label className="block font-semibold text-xs mb-1">Categoría</label>
+              <select
+                value={selectedCategoriaId}
+                onChange={(e) => onChangeCategoriaId(e.target.value)}
+                className={`w-full text-xs px-2 py-1.5 border rounded-lg ${theme === 'dark' ? 'bg-gray-700 border-gray-600 text-white' : 'bg-gray-50 border-gray-300 text-gray-900'} outline-none`}
+              >
+                <option value="">Todas las categorías</option>
+                {childCategorias.map((c) => (
+                  <option key={c.id} value={c.id}>{c.nombre}</option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
+      ) : (
+        categorias.length > 0 && (
+          <div className="mt-3 pt-3 border-t border-gray-200 dark:border-gray-700">
+            <label className="flex items-center justify-between font-semibold text-xs mb-2">
+              Categorías
+              <input
+                type="checkbox"
+                checked={selectedCats.length === 0}
+                onChange={() => onChangeSelectedCats([])}
+                className="accent-yellow-500"
+              />
+            </label>
+            <div className="max-h-36 overflow-y-auto space-y-0.5">
+              {categorias.map((cat) => (
+                <label key={cat} className="flex items-center justify-between py-0.5 cursor-pointer">
+                  <span className={`text-xs ml-2 ${theme === 'dark' ? 'text-yellow-400' : 'text-yellow-600'}`}>{cat}</span>
+                  <input
+                    type="checkbox"
+                    checked={selectedCats.includes(cat)}
+                    onChange={() => toggleCat(cat)}
+                    className="accent-yellow-500"
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
+        )
       )}
 
       {activeTab === 'productos' && allowedAlmacenes.length > 0 && (
@@ -475,14 +653,13 @@ const FilterPanel = ({
           <select
             value={selectedWarehouse}
             onChange={(e) => {
-              const val = e.target.value ? Number(e.target.value) : '';
-              setSelectedWarehouse(val);
-              setSelectedLote('');
+              onChangeSelectedWarehouse(e.target.value);
+              onChangeSelectedLote('');
             }}
             className={`w-full text-xs px-2 py-1.5 border rounded-lg ${theme === 'dark' ? 'bg-gray-700 border-gray-600 text-white' : 'bg-gray-50 border-gray-300 text-gray-900'} outline-none`}
           >
             <option value="">Todos los almacenes</option>
-            {allowedAlmacenes.map(w => (
+            {allowedAlmacenes.map((w) => (
               <option key={w.id} value={w.id}>{w.nombre}</option>
             ))}
           </select>
@@ -496,436 +673,16 @@ const FilterPanel = ({
           </label>
           <select
             value={selectedLote}
-            onChange={(e) => setSelectedLote(Number(e.target.value) || '')}
+            onChange={(e) => onChangeSelectedLote(e.target.value)}
             className={`w-full text-xs px-2 py-1.5 border rounded-lg ${theme === 'dark' ? 'bg-gray-700 border-gray-600 text-white' : 'bg-gray-50 border-gray-300 text-gray-900'} outline-none`}
           >
             <option value="">Todos los lotes</option>
-            {filteredLotes.map(l => (
+            {filteredLotes.map((l) => (
               <option key={l.id} value={l.id}>{l.nombre}</option>
             ))}
           </select>
         </div>
       )}
-    </div>
-  );
-};
-
-/* ─── Dedicated Hierarchical Tree View Component (Deprecated - replaced by slide panel) ─── */
-const TreeViewModule = () => null;
-
-const _UnusedTreeViewModule = ({
-  arbolCategorias,
-  productos,
-  onFilterByBranch,
-  addFamilia,
-  updateFamilia,
-  deleteFamilia,
-  addCategoriaNode,
-  updateCategoriaNode,
-  deleteCategoriaNode,
-  addSubcategoriaNode,
-  updateSubcategoriaNode,
-  deleteSubcategoriaNode,
-  theme,
-  ds,
-}) => {
-  const [collapsedFamilias, setCollapsedFamilias] = useState({});
-  const [collapsedCategorias, setCollapsedCategorias] = useState({});
-
-  // Inputs
-  const [newFamName, setNewFamName] = useState('');
-  const [addingCatFamId, setAddingCatFamId] = useState(null);
-  const [newCatName, setNewCatName] = useState('');
-  const [addingSubcatId, setAddingSubcatId] = useState(null);
-  const [newSubcatName, setNewSubcatName] = useState('');
-
-  // Editing node
-  const [editingNode, setEditingNode] = useState(null);
-
-  const toggleFam = (id) => setCollapsedFamilias(p => ({ ...p, [id]: !p[id] }));
-  const toggleCat = (id) => setCollapsedCategorias(p => ({ ...p, [id]: !p[id] }));
-
-  // Helper to count SKUs per branch
-  const getFamSkuCount = (fam) => {
-    return productos.filter(p =>
-      p.familia === fam.nombre ||
-      (fam.categorias || []).some(c => c.nombre === p.categoria || (p.categorias || []).includes(c.nombre))
-    ).length;
-  };
-
-  const getCatSkuCount = (cat) => {
-    return productos.filter(p =>
-      p.categoria === cat.nombre || (p.categorias || []).includes(cat.nombre)
-    ).length;
-  };
-
-  const getSubSkuCount = (sub) => {
-    return productos.filter(p => p.subcategoria === sub.nombre).length;
-  };
-
-  const handleAddFam = (e) => {
-    e.preventDefault();
-    if (!newFamName.trim()) return;
-    addFamilia(newFamName.trim());
-    setNewFamName('');
-  };
-
-  const handleAddCat = (famId) => {
-    if (!newCatName.trim()) return;
-    addCategoriaNode(famId, newCatName.trim());
-    setNewCatName('');
-    setAddingCatFamId(null);
-    setCollapsedFamilias(p => ({ ...p, [famId]: false }));
-  };
-
-  const handleAddSub = (famId, catId) => {
-    if (!newSubcatName.trim()) return;
-    addSubcategoriaNode(famId, catId, newSubcatName.trim());
-    setNewSubcatName('');
-    setAddingSubcatId(null);
-    setCollapsedCategorias(p => ({ ...p, [catId]: false }));
-  };
-
-  const handleSaveEdit = () => {
-    if (!editingNode || !editingNode.name.trim()) return;
-    if (editingNode.type === 'fam') updateFamilia(editingNode.id, editingNode.name.trim());
-    else if (editingNode.type === 'cat') updateCategoriaNode(editingNode.famId, editingNode.id, editingNode.name.trim());
-    else if (editingNode.type === 'sub') updateSubcategoriaNode(editingNode.famId, editingNode.catId, editingNode.id, editingNode.name.trim());
-    setEditingNode(null);
-  };
-
-  return (
-    <div className="flex-1 overflow-y-auto p-5 space-y-5">
-      {/* Top Banner & Creator */}
-      <div className={`p-4 rounded-2xl border flex flex-col sm:flex-row items-center justify-between gap-4 ${
-        theme === 'dark' ? 'bg-gray-800/60 border-gray-700' : 'bg-white border-gray-200 shadow-xs'
-      }`}>
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-yellow-500/10 text-yellow-500 flex items-center justify-center shrink-0">
-            <FaLayerGroup size={20} />
-          </div>
-          <div>
-            <h3 className={`font-bold text-base ${ds.text}`}>Árbol Maestro de Familias y Categorías</h3>
-            <p className={`text-xs ${ds.muted}`}>
-              Estructura jerárquica de 3 niveles con conteo dinámico de SKUs activos y gestión completa.
-            </p>
-          </div>
-        </div>
-
-        <form onSubmit={handleAddFam} className="flex gap-2 w-full sm:w-auto">
-          <input
-            value={newFamName}
-            onChange={e => setNewFamName(e.target.value)}
-            placeholder="Nueva Familia..."
-            className={`px-3 py-2 text-xs rounded-xl border outline-none ${ds.inputCls} min-w-[200px]`}
-          />
-          <Btn type="submit" size="sm" variant="primary" className="bg-yellow-500! text-black! hover:bg-yellow-400! shrink-0">
-            + Familia
-          </Btn>
-        </form>
-      </div>
-
-      {/* Tree Nodes */}
-      <div className="space-y-3">
-        {arbolCategorias.map(fam => {
-          const isCollapsed = collapsedFamilias[fam.id];
-          const isEditingFam = editingNode?.type === 'fam' && editingNode.id === fam.id;
-          const famCount = getFamSkuCount(fam);
-
-          return (
-            <div
-              key={fam.id}
-              className={`rounded-2xl border transition-all ${
-                theme === 'dark' ? 'border-gray-700 bg-gray-800/40' : 'border-gray-200 bg-white shadow-xs'
-              }`}
-            >
-              {/* Level 1: Familia */}
-              <div className="flex items-center justify-between p-3.5 gap-2">
-                <div className="flex items-center gap-2.5 flex-1 min-w-0">
-                  <button
-                    onClick={() => toggleFam(fam.id)}
-                    className="p-1 hover:text-yellow-500 transition-colors text-gray-400"
-                  >
-                    {isCollapsed ? <FaChevronRight size={13} /> : <FaChevronDown size={13} />}
-                  </button>
-                  {isCollapsed ? (
-                    <FaFolder className="text-yellow-500 shrink-0" size={18} />
-                  ) : (
-                    <FaFolderOpen className="text-yellow-500 shrink-0" size={18} />
-                  )}
-
-                  {isEditingFam ? (
-                    <div className="flex items-center gap-1 flex-1">
-                      <input
-                        autoFocus
-                        value={editingNode.name}
-                        onChange={e => setEditingNode({ ...editingNode, name: e.target.value })}
-                        onKeyDown={e => { if (e.key === 'Enter') handleSaveEdit(); }}
-                        className={`px-2 py-1 text-sm font-bold border rounded-lg outline-none ${ds.inputCls} flex-1`}
-                      />
-                      <button onClick={handleSaveEdit} className="p-1.5 text-green-500 hover:bg-green-500/10 rounded-lg">
-                        <FaCheck size={12} />
-                      </button>
-                      <button onClick={() => setEditingNode(null)} className="p-1.5 text-gray-400 hover:bg-gray-500/10 rounded-lg">
-                        <FaTimes size={12} />
-                      </button>
-                    </div>
-                  ) : (
-                    <span className={`font-bold text-sm tracking-wide truncate ${ds.text}`}>{fam.nombre}</span>
-                  )}
-
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-yellow-500/10 text-yellow-600 dark:text-yellow-400 border border-yellow-500/20">
-                    {famCount} SKUs
-                  </span>
-                </div>
-
-                {!isEditingFam && (
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      onClick={() => onFilterByBranch(fam.nombre)}
-                      className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-gray-100 hover:bg-yellow-500 hover:text-black dark:bg-gray-700 dark:hover:bg-yellow-500 text-gray-700 dark:text-gray-300 transition-colors"
-                      title="Filtrar catálogo por esta familia"
-                    >
-                      Ver Ítems
-                    </button>
-                    <button
-                      onClick={() => { setAddingCatFamId(fam.id); setNewCatName(''); }}
-                      className="px-2.5 py-1 text-xs font-bold rounded-lg bg-yellow-500/10 hover:bg-yellow-500/20 text-yellow-600 dark:text-yellow-400 transition-colors flex items-center gap-1"
-                      title="Agregar categoría"
-                    >
-                      <FaPlus size={9} /> Cat
-                    </button>
-                    <button
-                      onClick={() => setEditingNode({ type: 'fam', id: fam.id, name: fam.nombre })}
-                      className="p-1.5 text-blue-500 hover:bg-blue-500/10 rounded-lg transition-colors"
-                      title="Editar nombre"
-                    >
-                      <FaPencilAlt size={12} />
-                    </button>
-                    <button
-                      onClick={() => {
-                        if (window.confirm(`¿Eliminar la familia "${fam.nombre}" y todas sus categorías?`)) {
-                          deleteFamilia(fam.id);
-                        }
-                      }}
-                      className="p-1.5 text-red-500 hover:bg-red-500/10 rounded-lg transition-colors"
-                      title="Eliminar familia"
-                    >
-                      <FaTrash size={12} />
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Inline Add Category input */}
-              {addingCatFamId === fam.id && (
-                <div className={`mx-4 mb-2 p-2 rounded-xl border flex gap-2 ${
-                  theme === 'dark' ? 'bg-gray-800 border-gray-600' : 'bg-amber-50/60 border-amber-200'
-                }`}>
-                  <input
-                    autoFocus
-                    value={newCatName}
-                    onChange={e => setNewCatName(e.target.value)}
-                    onKeyDown={e => { if (e.key === 'Enter') handleAddCat(fam.id); }}
-                    placeholder="Nombre de la nueva categoría..."
-                    className={`flex-1 px-3 py-1.5 text-xs rounded-lg border outline-none ${ds.inputCls}`}
-                  />
-                  <Btn size="sm" variant="primary" onClick={() => handleAddCat(fam.id)} className="bg-yellow-500! text-black!">
-                    Guardar
-                  </Btn>
-                  <button onClick={() => setAddingCatFamId(null)} className="px-2 text-xs text-gray-400">
-                    Cancelar
-                  </button>
-                </div>
-              )}
-
-              {/* Level 2: Categorías */}
-              {!isCollapsed && (
-                <div className="pl-6 pr-4 pb-3 space-y-2 border-t border-gray-100 dark:border-gray-800 pt-2">
-                  {(fam.categorias || []).length === 0 ? (
-                    <p className={`text-xs italic pl-4 py-1 ${ds.muted}`}>Sin categorías en esta familia.</p>
-                  ) : (
-                    fam.categorias.map(cat => {
-                      const isCatCollapsed = collapsedCategorias[cat.id];
-                      const isEditingCat = editingNode?.type === 'cat' && editingNode.id === cat.id;
-                      const catCount = getCatSkuCount(cat);
-
-                      return (
-                        <div
-                          key={cat.id}
-                          className={`rounded-xl border ${
-                            theme === 'dark' ? 'border-gray-700/60 bg-gray-900/40' : 'border-gray-200 bg-gray-50/70'
-                          }`}
-                        >
-                          {/* Categoría Header */}
-                          <div className="flex items-center justify-between p-2.5 gap-2">
-                            <div className="flex items-center gap-2 flex-1 min-w-0">
-                              <button
-                                onClick={() => toggleCat(cat.id)}
-                                className="p-1 hover:text-yellow-500 text-gray-400 transition-colors"
-                              >
-                                {isCatCollapsed ? <FaChevronRight size={10} /> : <FaChevronDown size={10} />}
-                              </button>
-                              <FaTag className="text-amber-500 shrink-0" size={13} />
-
-                              {isEditingCat ? (
-                                <div className="flex items-center gap-1 flex-1">
-                                  <input
-                                    autoFocus
-                                    value={editingNode.name}
-                                    onChange={e => setEditingNode({ ...editingNode, name: e.target.value })}
-                                    onKeyDown={e => { if (e.key === 'Enter') handleSaveEdit(); }}
-                                    className={`px-2 py-0.5 text-xs font-semibold border rounded outline-none ${ds.inputCls} flex-1`}
-                                  />
-                                  <button onClick={handleSaveEdit} className="p-1 text-green-500"><FaCheck size={11} /></button>
-                                  <button onClick={() => setEditingNode(null)} className="p-1 text-gray-400"><FaTimes size={11} /></button>
-                                </div>
-                              ) : (
-                                <span className={`font-semibold text-xs truncate ${ds.text}`}>{cat.nombre}</span>
-                              )}
-
-                              <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-amber-500/10 text-amber-500">
-                                {catCount} SKUs
-                              </span>
-                            </div>
-
-                            {!isEditingCat && (
-                              <div className="flex items-center gap-1 shrink-0">
-                                <button
-                                  onClick={() => onFilterByBranch(cat.nombre)}
-                                  className="px-2 py-0.5 text-[11px] font-semibold rounded bg-gray-200 hover:bg-yellow-500 hover:text-black dark:bg-gray-700 dark:hover:bg-yellow-500 text-gray-700 dark:text-gray-300 transition-colors"
-                                  title="Filtrar catálogo"
-                                >
-                                  Ver
-                                </button>
-                                <button
-                                  onClick={() => { setAddingSubcatId({ famId: fam.id, catId: cat.id }); setNewSubcatName(''); }}
-                                  className="px-2 py-0.5 text-[11px] font-semibold rounded bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 transition-colors flex items-center gap-1"
-                                  title="Agregar subcategoría"
-                                >
-                                  <FaPlus size={8} /> Sub
-                                </button>
-                                <button
-                                  onClick={() => setEditingNode({ type: 'cat', id: cat.id, famId: fam.id, name: cat.nombre })}
-                                  className="p-1 text-blue-500 hover:bg-blue-500/10 rounded transition-colors"
-                                >
-                                  <FaPencilAlt size={10} />
-                                </button>
-                                <button
-                                  onClick={() => {
-                                    if (window.confirm(`¿Eliminar la categoría "${cat.nombre}"?`)) {
-                                      deleteCategoriaNode(fam.id, cat.id);
-                                    }
-                                  }}
-                                  className="p-1 text-red-500 hover:bg-red-500/10 rounded transition-colors"
-                                >
-                                  <FaTrash size={10} />
-                                </button>
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Inline Add Subcategory input */}
-                          {addingSubcatId?.catId === cat.id && (
-                            <div className={`mx-3 mb-2 p-2 rounded-lg border flex gap-2 ${
-                              theme === 'dark' ? 'bg-gray-800 border-gray-600' : 'bg-white border-amber-200'
-                            }`}>
-                              <input
-                                autoFocus
-                                value={newSubcatName}
-                                onChange={e => setNewSubcatName(e.target.value)}
-                                onKeyDown={e => { if (e.key === 'Enter') handleAddSub(fam.id, cat.id); }}
-                                placeholder="Nombre de subcategoría..."
-                                className={`flex-1 px-2.5 py-1 text-xs rounded border outline-none ${ds.inputCls}`}
-                              />
-                              <Btn size="sm" variant="primary" onClick={() => handleAddSub(fam.id, cat.id)} className="bg-yellow-500! text-black!">
-                                Guardar
-                              </Btn>
-                              <button onClick={() => setAddingSubcatId(null)} className="px-2 text-xs text-gray-400">
-                                Cancelar
-                              </button>
-                            </div>
-                          )}
-
-                          {/* Level 3: Subcategorías */}
-                          {!isCatCollapsed && (
-                            <div className="pl-8 pr-2 pb-2 space-y-1">
-                              {(cat.subcategorias || []).length === 0 ? (
-                                <p className={`text-[11px] italic py-0.5 ${ds.muted}`}>Sin subcategorías.</p>
-                              ) : (
-                                cat.subcategorias.map(sub => {
-                                  const isEditingSub = editingNode?.type === 'sub' && editingNode.id === sub.id;
-                                  const subCount = getSubSkuCount(sub);
-
-                                  return (
-                                    <div
-                                      key={sub.id}
-                                      className={`flex items-center justify-between py-1 px-2 rounded-lg text-xs ${
-                                        theme === 'dark' ? 'hover:bg-gray-800/60' : 'hover:bg-gray-100/80'
-                                      }`}
-                                    >
-                                      <div className="flex items-center gap-2 flex-1 min-w-0">
-                                        <span className="w-1.5 h-1.5 rounded-full bg-yellow-500 shrink-0" />
-                                        {isEditingSub ? (
-                                          <div className="flex items-center gap-1 flex-1">
-                                            <input
-                                              autoFocus
-                                              value={editingNode.name}
-                                              onChange={e => setEditingNode({ ...editingNode, name: e.target.value })}
-                                              onKeyDown={e => { if (e.key === 'Enter') handleSaveEdit(); }}
-                                              className={`px-2 py-0.5 text-xs border rounded outline-none ${ds.inputCls} flex-1`}
-                                            />
-                                            <button onClick={handleSaveEdit} className="p-1 text-green-500"><FaCheck size={10} /></button>
-                                            <button onClick={() => setEditingNode(null)} className="p-1 text-gray-400"><FaTimes size={10} /></button>
-                                          </div>
-                                        ) : (
-                                          <span className={`truncate ${ds.text}`}>{sub.nombre}</span>
-                                        )}
-                                        <span className="text-[10px] text-gray-400">({subCount} SKUs)</span>
-                                      </div>
-
-                                      {!isEditingSub && (
-                                        <div className="flex items-center gap-1 shrink-0">
-                                          <button
-                                            onClick={() => onFilterByBranch(sub.nombre)}
-                                            className="px-2 py-0.5 text-[10px] rounded bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-yellow-500 hover:text-black transition-colors"
-                                          >
-                                            Ver
-                                          </button>
-                                          <button
-                                            onClick={() => setEditingNode({ type: 'sub', id: sub.id, famId: fam.id, catId: cat.id, name: sub.nombre })}
-                                            className="p-1 text-blue-500 hover:bg-blue-500/10 rounded"
-                                          >
-                                            <FaPencilAlt size={9} />
-                                          </button>
-                                          <button
-                                            onClick={() => {
-                                              if (window.confirm(`¿Eliminar la subcategoría "${sub.nombre}"?`)) {
-                                                deleteSubcategoriaNode(fam.id, cat.id, sub.id);
-                                              }
-                                            }}
-                                            className="p-1 text-red-500 hover:bg-red-500/10 rounded"
-                                          >
-                                            <FaTrash size={9} />
-                                          </button>
-                                        </div>
-                                      )}
-                                    </div>
-                                  );
-                                })
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
     </div>
   );
 };
@@ -936,93 +693,74 @@ const Inventario = () => {
   const navigate = useNavigate();
   const { seccion } = useParams();
   const ds = useDS();
-  const { verifyPassword, user } = useAuth();
+  const { verifyPassword, verifyPasswordAsync } = useAuth();
+  const { can, isGlobalScope, effectiveSucursalId } = usePermission();
   const {
     productos,
+    toggleProductoEstado,
     deleteProducto,
     servicios,
+    toggleServicioEstado,
     deleteServicio,
     loteActivo,
-    categorias,
     arbolCategorias = [],
-    addFamilia,
-    updateFamilia,
-    deleteFamilia,
-    addCategoriaNode,
-    updateCategoriaNode,
-    deleteCategoriaNode,
-    addSubcategoriaNode,
-    updateSubcategoriaNode,
-    deleteSubcategoriaNode,
     lotes,
     almacenes,
     refreshData,
   } = useInventario();
 
-  const isMaster = user?.role === 'Master' || user?.rol === 'MASTER';
-  const userSucursalId = user?.sucursalId || user?.sucursal_id || '1';
+  const apiMode = isApiEnabled();
+  const canVerProductos = can('inventario_catalogo', 'VER_PRODUCTOS');
+  const canCrearProducto = can('inventario_catalogo', 'CREAR_PRODUCTO');
+  const canEditarProducto = can('inventario_catalogo', 'EDITAR_PRODUCTO');
+  const canEliminarProducto = can('inventario_catalogo', 'ELIMINAR_PRODUCTO');
+  const canVerCostos = can('inventario_catalogo', 'VER_COSTOS_COMPRA');
+  const canGestionarServicios = can('inventario_catalogo', 'GESTIONAR_SERVICIOS');
 
-  const allowedWarehouseIds = (almacenes || [])
-    .filter(w => isMaster || String(w.sucursalId) === String(userSucursalId))
-    .map(w => w.id);
-  const allowedLoteIds = (lotes || [])
-    .filter(l => isMaster || allowedWarehouseIds.includes(l.almacenId))
-    .map(l => l.id);
-
-  const myProductos = productos.filter(p => isMaster || allowedLoteIds.includes(p.loteId));
-  const myServicios = servicios.filter(s => isMaster || String(s.sucursalId) === String(userSucursalId));
-
-  // Active navigation tab: 'productos' | 'servicios'
-  const [activeTab, setActiveTab] = useState(() => (seccion === 'servicios' ? 'servicios' : 'productos'));
-  const [panel, setPanel] = useState(() => {
-    if (seccion === 'almacenes') return 'almacenes';
-    if (seccion === 'categorias' || seccion === 'arbol-categorias') return 'cats';
-    if (seccion === 'importar') return 'importar';
-    if (seccion === 'nuevo-producto') return 'add';
-    if (seccion === 'nuevo-servicio') return 'addServicio';
-    return null;
-  });
+  // Navigation & slide panel derived from route without setState inside useEffect
+  const [lastTab, setLastTab] = useState('productos');
+  const [menuOpen, setMenuOpen] = useState(false);
   const [editItem, setEditItem] = useState(null);
 
-  // Sync state with URL parameter /inventario/:seccion
-  useEffect(() => {
-    if (!seccion || seccion === 'productos') {
-      setActiveTab('productos');
-      setPanel(null);
-    } else if (seccion === 'servicios') {
-      setActiveTab('servicios');
-      setPanel(null);
-    } else if (seccion === 'almacenes') {
-      setPanel('almacenes');
-    } else if (seccion === 'categorias' || seccion === 'arbol-categorias') {
-      setPanel('cats');
-    } else if (seccion === 'importar') {
-      setPanel('importar');
-    } else if (seccion === 'nuevo-producto') {
-      setPanel('add');
-    } else if (seccion === 'nuevo-servicio') {
-      setPanel('addServicio');
-    }
-  }, [seccion]);
+  const activeTab =
+    seccion === 'servicios' || seccion === 'nuevo-servicio'
+      ? 'servicios'
+      : seccion === 'productos' || seccion === 'nuevo-producto'
+        ? 'productos'
+        : lastTab;
 
-  // Pagination state (strict 25 per page)
+  const panel = menuOpen
+    ? 'menu'
+    : seccion === 'almacenes'
+      ? 'almacenes'
+      : seccion === 'categorias' || seccion === 'arbol-categorias'
+        ? 'cats'
+        : seccion === 'importar'
+          ? 'importar'
+          : seccion === 'nuevo-producto'
+            ? 'add'
+            : seccion === 'nuevo-servicio'
+              ? 'addServicio'
+              : null;
+
+  // Pagination & Filters state (25 per page)
   const [currentPage, setCurrentPage] = useState(1);
-
-  // Filters state
   const [showFilters, setShowFilters] = useState(false);
   const [sortBy, setSortBy] = useState('');
   const [selectedCats, setSelectedCats] = useState([]);
+  const [selectedFamiliaId, setSelectedFamiliaId] = useState('');
+  const [selectedCategoriaId, setSelectedCategoriaId] = useState('');
   const [searchText, setSearchText] = useState('');
   const [selectedLote, setSelectedLote] = useState('');
   const [selectedWarehouse, setSelectedWarehouse] = useState('');
 
   const [noLoteAlert, setNoLoteAlert] = useState(false);
-
-  // Variant inspection modal state
   const [inspectingProduct, setInspectingProduct] = useState(null);
-
-  // Auth-delete state
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [conflictDeactivateTarget, setConflictDeactivateTarget] = useState(null);
+  const [syncBanner, setSyncBanner] = useState(null);
+  const [actionAlert, setActionAlert] = useState(null);
 
   // Bulk selection state
   const [selectMode, setSelectMode] = useState(false);
@@ -1031,150 +769,378 @@ const Inventario = () => {
   const [bulkPwd, setBulkPwd] = useState('');
   const [bulkPwdError, setBulkPwdError] = useState('');
 
-  const tabBarBg = 'bg-[#1a1a1a]';
+  // Server-side paginated TanStack Queries (limit = 25, keepPreviousData)
+  const productosQueryParams = useMemo(
+    () => ({
+      q: searchText.trim() || undefined,
+      familia_id: selectedFamiliaId || undefined,
+      categoria_id: selectedCategoriaId || undefined,
+      almacen_id: selectedWarehouse || undefined,
+      lote_id: selectedLote || undefined,
+      limit: PAGE_SIZE,
+      offset: (currentPage - 1) * PAGE_SIZE,
+    }),
+    [
+      currentPage,
+      searchText,
+      selectedCategoriaId,
+      selectedFamiliaId,
+      selectedLote,
+      selectedWarehouse,
+    ],
+  );
 
-  // Reset page when filters change
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [activeTab, searchText, selectedCats, sortBy, selectedLote, selectedWarehouse]);
+  const serviciosQueryParams = useMemo(
+    () => ({
+      q: searchText.trim() || undefined,
+      familia_id: selectedFamiliaId || undefined,
+      categoria_id: selectedCategoriaId || undefined,
+      limit: PAGE_SIZE,
+      offset: (currentPage - 1) * PAGE_SIZE,
+    }),
+    [currentPage, searchText, selectedCategoriaId, selectedFamiliaId],
+  );
 
-  const handlePlusClick = () => { setPanel('menu'); setEditItem(null); };
+  const productosPageQuery = useProductosQuery(productosQueryParams, {
+    enabled: canVerProductos,
+  });
+  const serviciosPageQuery = useServiciosQuery(serviciosQueryParams);
+
+  // Offline filtering fallback (when VITE_API_URL is empty)
+  const allowedWarehouseIds = useMemo(
+    () =>
+      (almacenes || [])
+        .filter((w) => isGlobalScope || String(w.sucursalId) === String(effectiveSucursalId || '1'))
+        .map((w) => String(w.id)),
+    [almacenes, effectiveSucursalId, isGlobalScope],
+  );
+  const allowedLoteIds = useMemo(
+    () =>
+      (lotes || [])
+        .filter((l) => isGlobalScope || allowedWarehouseIds.includes(String(l.almacenId)))
+        .map((l) => String(l.id)),
+    [allowedWarehouseIds, isGlobalScope, lotes],
+  );
+
+  const localMyProductos = useMemo(
+    () =>
+      productos.filter(
+        (p) => isGlobalScope || allowedLoteIds.includes(String(p.loteId)),
+      ),
+    [allowedLoteIds, isGlobalScope, productos],
+  );
+  const localMyServicios = useMemo(
+    () =>
+      servicios.filter(
+        (s) => isGlobalScope || String(s.sucursalId) === String(effectiveSucursalId || '1'),
+      ),
+    [effectiveSucursalId, isGlobalScope, servicios],
+  );
+
+  const applyLocalFilters = (items, isProdTab) => {
+    let arr = [...items];
+    if (searchText.trim()) {
+      const q = searchText.trim().toLowerCase();
+      arr = arr.filter(
+        (i) =>
+          String(i.nombre || '').toLowerCase().includes(q)
+          || (i.codigoBarras && String(i.codigoBarras).toLowerCase().includes(q))
+          || (i.sku && String(i.sku).toLowerCase().includes(q))
+          || (i.familia && i.familia.toLowerCase().includes(q))
+          || (i.categoria && i.categoria.toLowerCase().includes(q)),
+      );
+    }
+    if (selectedCats.length > 0) {
+      arr = arr.filter((i) => {
+        const cats = getCats(i);
+        return (
+          cats.some((c) => selectedCats.includes(c))
+          || selectedCats.includes(i.familia)
+          || selectedCats.includes(i.categoria)
+          || selectedCats.includes(i.subcategoria)
+        );
+      });
+    }
+    if (selectedLote && isProdTab) {
+      arr = arr.filter((i) => String(i.loteId) === String(selectedLote));
+    }
+    if (selectedWarehouse && isProdTab) {
+      arr = arr.filter((i) => {
+        const lote = lotes.find((l) => String(l.id) === String(i.loteId));
+        return lote && String(lote.almacenId) === String(selectedWarehouse);
+      });
+    }
+    return sortItems(arr, sortBy);
+  };
+
+  const localFilteredProductos = applyLocalFilters(localMyProductos, true);
+  const localFilteredServicios = applyLocalFilters(localMyServicios, false);
+
+  // Unified items + total count for API vs Local mode
+  const totalProductosCount = apiMode
+    ? Number(productosPageQuery.data?.total ?? 0)
+    : localFilteredProductos.length;
+  const totalProductPages = Math.max(1, Math.ceil(totalProductosCount / PAGE_SIZE));
+  const safeProductPage = Math.min(Math.max(1, currentPage), totalProductPages);
+
+  const paginatedProductos = useMemo(() => {
+    if (apiMode) {
+      return sortItems(productosPageQuery.data?.items ?? [], sortBy);
+    }
+    const start = (safeProductPage - 1) * PAGE_SIZE;
+    return localFilteredProductos.slice(start, start + PAGE_SIZE);
+  }, [apiMode, localFilteredProductos, productosPageQuery.data, safeProductPage, sortBy]);
+
+  const totalServiciosCount = apiMode
+    ? Number(serviciosPageQuery.data?.total ?? 0)
+    : localFilteredServicios.length;
+  const totalServicioPages = Math.max(1, Math.ceil(totalServiciosCount / PAGE_SIZE));
+  const safeServicioPage = Math.min(Math.max(1, currentPage), totalServicioPages);
+
+  const paginatedServicios = useMemo(() => {
+    if (apiMode) {
+      return sortItems(serviciosPageQuery.data?.items ?? [], sortBy);
+    }
+    const start = (safeServicioPage - 1) * PAGE_SIZE;
+    return localFilteredServicios.slice(start, start + PAGE_SIZE);
+  }, [apiMode, localFilteredServicios, safeServicioPage, serviciosPageQuery.data, sortBy]);
+
+  const allProductCats = [...new Set(localMyProductos.flatMap((p) => getCats(p)))];
+  const allServicioCats = [...new Set(localMyServicios.flatMap((s) => getCats(s)))];
+
+  // Explicit RefreshButton handler (sync banner ONLY on manual click)
+  const handleManualRefresh = async () => {
+    setActionAlert(null);
+    try {
+      if (apiMode) {
+        await Promise.all([
+          refreshData(),
+          canVerProductos ? productosPageQuery.refetch() : Promise.resolve(),
+          serviciosPageQuery.refetch(),
+        ]);
+        setSyncBanner('Catálogo sincronizado con el servidor.');
+        setTimeout(() => setSyncBanner(null), 3000);
+      } else {
+        await refreshData();
+      }
+    } catch (err) {
+      setActionAlert(formatCatalogoApiError(err, 'No se pudo refrescar el catálogo.'));
+    }
+  };
+
+  const handlePlusClick = () => {
+    setEditItem(null);
+    setMenuOpen(true);
+  };
 
   const handleClosePanel = () => {
-    setPanel(null);
+    setMenuOpen(false);
     setEditItem(null);
     navigate(`/inventario/${activeTab}`);
   };
 
   const handleTabClick = (tabKey) => {
-    setActiveTab(tabKey);
+    setLastTab(tabKey);
+    setMenuOpen(false);
     setSearchText('');
-    setPanel(null);
+    setCurrentPage(1);
+    setSelectMode(false);
+    setSelectedIds([]);
     navigate(`/inventario/${tabKey}`);
   };
 
   const handleMenuSelect = (key) => {
+    setMenuOpen(false);
     if (key === 'add') {
-      if (!loteActivo) { setNoLoteAlert(true); setPanel(null); return; }
-      const target = activeTab === 'servicios' ? 'addServicio' : 'add';
-      const route = activeTab === 'servicios' ? '/inventario/nuevo-servicio' : '/inventario/nuevo-producto';
-      setPanel(target);
+      if (activeTab === 'productos' && !apiMode && !loteActivo) {
+        setNoLoteAlert(true);
+        return;
+      }
+      const route =
+        activeTab === 'servicios'
+          ? '/inventario/nuevo-servicio'
+          : '/inventario/nuevo-producto';
       navigate(route);
     } else if (key === 'categorias') {
-      setPanel('cats');
       navigate('/inventario/categorias');
     } else if (key === 'importar') {
-      setPanel('importar');
       navigate('/inventario/importar');
     } else if (key === 'almacenes') {
-      setPanel('almacenes');
       navigate('/inventario/almacenes');
     }
   };
 
-  const applyFilters = (items) => {
-    let arr = [...items];
-    if (searchText.trim()) {
-      const q = searchText.trim().toLowerCase();
-      arr = arr.filter(i =>
-        i.nombre.toLowerCase().includes(q) ||
-        (i.codigoBarras && String(i.codigoBarras).toLowerCase().includes(q)) ||
-        (i.sku && String(i.sku).toLowerCase().includes(q)) ||
-        (i.familia && i.familia.toLowerCase().includes(q)) ||
-        (i.categoria && i.categoria.toLowerCase().includes(q))
+  const handleToggleEstado = async (type, item) => {
+    setActionAlert(null);
+    try {
+      const nextState = item.activo === false;
+      if (type === 'producto') {
+        await toggleProductoEstado(item.id, nextState);
+      } else {
+        await toggleServicioEstado(item.id, nextState);
+      }
+    } catch (err) {
+      setActionAlert(
+        formatCatalogoApiError(err, 'No se pudo cambiar el estado del registro.'),
       );
     }
-    if (selectedCats.length > 0) {
-      arr = arr.filter(i => {
-        const cats = getCats(i);
-        return cats.some(c => selectedCats.includes(c)) ||
-          selectedCats.includes(i.familia) ||
-          selectedCats.includes(i.categoria) ||
-          selectedCats.includes(i.subcategoria);
-      });
-    }
-    if (selectedLote && activeTab === 'productos') {
-      arr = arr.filter(i => i.loteId === selectedLote);
-    }
-    if (selectedWarehouse && activeTab === 'productos') {
-      arr = arr.filter(i => {
-        const lote = lotes.find(l => l.id === i.loteId);
-        return lote && lote.almacenId === Number(selectedWarehouse);
-      });
-    }
-
-    // Sort options including Demand (Más Vendidos)
-    if (sortBy === 'demanda') arr.sort((a, b) => (b.ventas_acumuladas || 0) - (a.ventas_acumuladas || 0));
-    else if (sortBy === 'az') arr.sort((a, b) => a.nombre.localeCompare(b.nombre));
-    else if (sortBy === 'za') arr.sort((a, b) => b.nombre.localeCompare(a.nombre));
-    else if (sortBy === 'priceDsc') arr.sort((a, b) => b.precio - a.precio);
-    else if (sortBy === 'priceAsc') arr.sort((a, b) => a.precio - b.precio);
-    else if (sortBy === 'stockDsc') arr.sort((a, b) => (b.stock || 0) - (a.stock || 0));
-    else if (sortBy === 'stockAsc') arr.sort((a, b) => (a.stock || 0) - (b.stock || 0));
-
-    return arr;
   };
 
-  const allProductCats = [...new Set(myProductos.flatMap(p => getCats(p)))];
-  const allServicioCats = [...new Set(myServicios.flatMap(s => getCats(s)))];
+  const handleConfirmSingleDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
+    setActionAlert(null);
+    try {
+      if (deleteTarget.type === 'producto') {
+        await deleteProducto(deleteTarget.id);
+      } else {
+        await deleteServicio(deleteTarget.id);
+      }
+      setDeleteTarget(null);
+    } catch (err) {
+      const targetSnapshot = deleteTarget;
+      setDeleteTarget(null);
+      if (err?.status === 409 && targetSnapshot.type === 'producto') {
+        setConflictDeactivateTarget({
+          ...targetSnapshot,
+          reason: formatCatalogoApiError(
+            err,
+            'El producto posee movimientos históricos o existencias y no puede borrarse físicamente.',
+          ),
+        });
+      } else {
+        setActionAlert(
+          formatCatalogoApiError(err, 'No se pudo eliminar el elemento.'),
+        );
+      }
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
 
-  const filteredProductos = applyFilters(myProductos);
-  const filteredServicios = applyFilters(myServicios);
+  const handleConfirmConflictDeactivate = async () => {
+    if (!conflictDeactivateTarget) return;
+    setDeleteBusy(true);
+    try {
+      await toggleProductoEstado(conflictDeactivateTarget.id, false);
+      setConflictDeactivateTarget(null);
+    } catch (err) {
+      setActionAlert(
+        formatCatalogoApiError(err, 'No se pudo desactivar el producto.'),
+      );
+      setConflictDeactivateTarget(null);
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
 
-  // Paginated slices (25 per page)
-  const totalProductPages = Math.max(1, Math.ceil(filteredProductos.length / PAGE_SIZE));
-  const safeProductPage = Math.min(Math.max(1, currentPage), totalProductPages);
-  const paginatedProductos = useMemo(() => {
-    const start = (safeProductPage - 1) * PAGE_SIZE;
-    return filteredProductos.slice(start, start + PAGE_SIZE);
-  }, [filteredProductos, safeProductPage]);
+  // Bulk selection helpers (operates over current page in API mode or filtered list offline)
+  const selectableIds =
+    activeTab === 'productos'
+      ? (apiMode ? paginatedProductos : localFilteredProductos).map((p) => p.id)
+      : (apiMode ? paginatedServicios : localFilteredServicios).map((s) => s.id);
 
-  const totalServicioPages = Math.max(1, Math.ceil(filteredServicios.length / PAGE_SIZE));
-  const safeServicioPage = Math.min(Math.max(1, currentPage), totalServicioPages);
-  const paginatedServicios = useMemo(() => {
-    const start = (safeServicioPage - 1) * PAGE_SIZE;
-    return filteredServicios.slice(start, start + PAGE_SIZE);
-  }, [filteredServicios, safeServicioPage]);
-
-  // Bulk selection helpers
   const enterSelectMode = () => {
-    setSelectedIds(activeTab === 'productos' ? filteredProductos.map(p => p.id) : filteredServicios.map(s => s.id));
+    setSelectedIds(selectableIds);
     setSelectMode(true);
   };
-  const exitSelectMode = () => { setSelectMode(false); setSelectedIds([]); };
-  const toggleSelect = (id) => setSelectedIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
-  const selectAll = () => setSelectedIds(activeTab === 'productos' ? filteredProductos.map(p => p.id) : filteredServicios.map(s => s.id));
+  const exitSelectMode = () => {
+    setSelectMode(false);
+    setSelectedIds([]);
+  };
+  const toggleSelect = (id) =>
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  const selectAll = () => setSelectedIds(selectableIds);
   const deselectAll = () => setSelectedIds([]);
 
-  const openBulkDeleteModal = () => { setBulkPwd(''); setBulkPwdError(''); setShowBulkModal(true); };
-  const handleBulkDelete = () => {
-    if (!verifyPassword(bulkPwd)) { setBulkPwdError('Contraseña incorrecta'); return; }
-    if (activeTab === 'productos') {
-      selectedIds.forEach(id => deleteProducto(id));
-    } else {
-      selectedIds.forEach(id => deleteServicio(id));
+  const openBulkDeleteModal = () => {
+    setBulkPwd('');
+    setBulkPwdError('');
+    setShowBulkModal(true);
+  };
+  const handleBulkDelete = async () => {
+    const ok = verifyPasswordAsync
+      ? await verifyPasswordAsync(bulkPwd)
+      : verifyPassword(bulkPwd);
+    if (!ok) {
+      setBulkPwdError('Contraseña incorrecta');
+      return;
     }
-    setShowBulkModal(false);
-    exitSelectMode();
+
+    setDeleteBusy(true);
+    setActionAlert(null);
+    let deactivatedFallbackCount = 0;
+    try {
+      for (const id of selectedIds) {
+        try {
+          if (activeTab === 'productos') {
+            await deleteProducto(id);
+          } else {
+            await deleteServicio(id);
+          }
+        } catch (err) {
+          if (err?.status === 409 && activeTab === 'productos') {
+            await toggleProductoEstado(id, false);
+            deactivatedFallbackCount += 1;
+          } else {
+            throw err;
+          }
+        }
+      }
+      if (deactivatedFallbackCount > 0) {
+        setActionAlert(
+          `${deactivatedFallbackCount} producto(s) con historial contable fueron desactivados lógicamente en lugar de eliminarse.`,
+        );
+      }
+      setShowBulkModal(false);
+      exitSelectMode();
+    } catch (err) {
+      setActionAlert(
+        formatCatalogoApiError(err, 'No se pudieron eliminar todos los elementos seleccionados.'),
+      );
+      setShowBulkModal(false);
+    } finally {
+      setDeleteBusy(false);
+    }
   };
 
   const isPanelOpen = panel !== null;
+  const tabBarBg = 'bg-[#1a1a1a]';
 
   const panelContent = () => {
-    if (panel === 'menu') return <ActionMenuPanel onClose={handleClosePanel} onSelect={handleMenuSelect} activeTab={activeTab} />;
-    if (panel === 'add') return <AddProductPanel onClose={handleClosePanel} editItem={editItem} />;
-    if (panel === 'addServicio') return <AddServicioPanel onClose={handleClosePanel} editItem={editItem} />;
+    if (panel === 'menu') {
+      return (
+        <ActionMenuPanel
+          onClose={handleClosePanel}
+          onSelect={handleMenuSelect}
+          activeTab={activeTab}
+        />
+      );
+    }
+    if (panel === 'add') {
+      return (
+        <AddProductPanel
+          key={editItem?.id || 'new-prod'}
+          onClose={handleClosePanel}
+          editItem={editItem}
+        />
+      );
+    }
+    if (panel === 'addServicio') {
+      return (
+        <AddServicioPanel
+          key={editItem?.id || 'new-serv'}
+          onClose={handleClosePanel}
+          editItem={editItem}
+        />
+      );
+    }
     if (panel === 'cats') return <AddCategoriasPanel onClose={handleClosePanel} />;
     if (panel === 'importar') return <ImportDatasetPanel onClose={handleClosePanel} />;
     if (panel === 'almacenes') return <AlmacenesPanel onClose={handleClosePanel} />;
     return null;
-  };
-
-  // Jump from tree branch to filtered Catálogo
-  const handleFilterByTreeBranch = (branchName) => {
-    setSelectedCats([branchName]);
-    setActiveTab('productos');
-    navigate('/inventario/productos');
   };
 
   return (
@@ -1182,35 +1148,69 @@ const Inventario = () => {
       {/* Header */}
       <PageHeader
         onBack={() => navigate('/principal')}
-        right={<RefreshButton onRefresh={refreshData} />}
+        right={<RefreshButton onRefresh={handleManualRefresh} />}
       />
+
+      {syncBanner && (
+        <div
+          role="status"
+          className="mx-5 mt-2 px-4 py-2 rounded-xl border border-green-500/40 bg-green-500/10 text-green-500 text-xs font-semibold flex items-center gap-2"
+        >
+          <FaCheckCircle />
+          <span>{syncBanner}</span>
+        </div>
+      )}
+
+      {actionAlert && (
+        <div
+          role="alert"
+          className="mx-5 mt-2 px-4 py-2 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-400 text-xs font-semibold flex items-center justify-between gap-2"
+        >
+          <div className="flex items-center gap-2">
+            <FaExclamationTriangle />
+            <span>{actionAlert}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActionAlert(null)}
+            className="text-amber-300 hover:text-white font-bold"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* Main Area */}
       <div className="flex flex-1 overflow-hidden">
-        {/* Left / Center Content */}
         <div className={`flex-1 flex flex-col overflow-hidden transition-all ${isPanelOpen ? 'w-1/2' : 'w-full'}`}>
-          {/* Navigation Tab Bar (2 tabs: Productos y Servicios) */}
+          {/* Navigation Tab Bar */}
           <div className={`flex items-center ${tabBarBg}`}>
             <button
+              type="button"
               onClick={() => handleTabClick('productos')}
               className={`flex-1 py-3 text-xs sm:text-sm font-bold uppercase tracking-wider transition-colors relative ${
-                activeTab === 'productos' ? 'text-white underline underline-offset-4' : 'text-gray-400 hover:text-gray-200'
+                activeTab === 'productos'
+                  ? 'text-white underline underline-offset-4'
+                  : 'text-gray-400 hover:text-gray-200'
               }`}
             >
-              Catálogo de Ítems ({myProductos.length})
+              Catálogo de Ítems ({totalProductosCount})
             </button>
             <button
+              type="button"
               onClick={() => handleTabClick('servicios')}
               className={`flex-1 py-3 text-xs sm:text-sm font-bold uppercase tracking-wider transition-colors ${
-                activeTab === 'servicios' ? 'text-white underline underline-offset-4' : 'text-gray-400 hover:text-gray-200'
+                activeTab === 'servicios'
+                  ? 'text-white underline underline-offset-4'
+                  : 'text-gray-400 hover:text-gray-200'
               }`}
             >
-              Servicios ({myServicios.length})
+              Servicios ({totalServiciosCount})
             </button>
 
-            {/* Quick Filter button */}
             <div className="relative px-4">
               <button
+                type="button"
                 onClick={() => setShowFilters(!showFilters)}
                 className="p-2 text-white hover:text-yellow-400 transition-colors"
                 title="Filtros y orden"
@@ -1220,18 +1220,27 @@ const Inventario = () => {
               {showFilters && (
                 <FilterPanel
                   onClose={() => setShowFilters(false)}
-                  sortBy={sortBy} setSortBy={setSortBy}
-                  selectedCats={selectedCats} setSelectedCats={setSelectedCats}
+                  sortBy={sortBy}
+                  onChangeSort={(val) => { setSortBy(val); setCurrentPage(1); }}
+                  selectedCats={selectedCats}
+                  onChangeSelectedCats={(val) => { setSelectedCats(val); setCurrentPage(1); }}
                   categorias={activeTab === 'productos' ? allProductCats : allServicioCats}
+                  arbolCategorias={arbolCategorias}
+                  selectedFamiliaId={selectedFamiliaId}
+                  onChangeFamiliaId={(val) => { setSelectedFamiliaId(val); setCurrentPage(1); }}
+                  selectedCategoriaId={selectedCategoriaId}
+                  onChangeCategoriaId={(val) => { setSelectedCategoriaId(val); setCurrentPage(1); }}
+                  apiMode={apiMode}
                   theme={theme}
                   activeTab={activeTab}
                   lotes={lotes}
                   selectedLote={selectedLote}
-                  setSelectedLote={setSelectedLote}
+                  onChangeSelectedLote={(val) => { setSelectedLote(val); setCurrentPage(1); }}
                   almacenes={almacenes}
                   selectedWarehouse={selectedWarehouse}
-                  setSelectedWarehouse={setSelectedWarehouse}
-                  user={user}
+                  onChangeSelectedWarehouse={(val) => { setSelectedWarehouse(val); setCurrentPage(1); }}
+                  isGlobalScope={isGlobalScope}
+                  effectiveSucursalId={effectiveSucursalId}
                 />
               )}
             </div>
@@ -1244,17 +1253,23 @@ const Inventario = () => {
             <FaSearch size={13} className={ds.subtle} />
             <input
               value={searchText}
-              onChange={e => setSearchText(e.target.value)}
-              placeholder={activeTab === 'productos'
-                ? 'Buscar por nombre, código de barras, SKU, familia o categoría...'
-                : 'Buscar servicio por nombre...'}
+              onChange={(e) => {
+                setSearchText(e.target.value);
+                setCurrentPage(1);
+              }}
+              placeholder={
+                activeTab === 'productos'
+                  ? 'Buscar por nombre, código de barras o SKU...'
+                  : 'Buscar servicio por nombre o código...'
+              }
               className={`flex-1 bg-transparent outline-none text-sm ${
                 ds.isDark ? 'text-white placeholder-gray-500' : 'text-gray-900 placeholder-gray-400'
               }`}
             />
             {searchText && (
               <button
-                onClick={() => setSearchText('')}
+                type="button"
+                onClick={() => { setSearchText(''); setCurrentPage(1); }}
                 className={`text-xs px-2 py-0.5 rounded-full transition-colors ${
                   ds.isDark ? 'text-gray-400 hover:text-white' : 'text-gray-400 hover:text-gray-700'
                 }`}
@@ -1263,59 +1278,96 @@ const Inventario = () => {
               </button>
             )}
 
-            {/* Active branch filter badge */}
-            {selectedCats.length > 0 && (
-              <div className="flex items-center gap-1">
-                <span className="text-xs px-2 py-0.5 bg-yellow-500 text-black font-bold rounded-full">
-                  Filtro: {selectedCats.join(', ')}
-                </span>
-                <button onClick={() => setSelectedCats([])} className="text-xs text-red-400 hover:underline">
-                  Quitar
-                </button>
-              </div>
+            {(selectedCats.length > 0 || selectedFamiliaId || selectedWarehouse || selectedLote) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedCats([]);
+                  setSelectedFamiliaId('');
+                  setSelectedCategoriaId('');
+                  setSelectedWarehouse('');
+                  setSelectedLote('');
+                  setCurrentPage(1);
+                }}
+                className="text-xs px-2.5 py-0.5 bg-yellow-500/15 text-yellow-500 font-bold rounded-full hover:bg-yellow-500/25"
+              >
+                Limpiar filtros ✕
+              </button>
             )}
 
-            {/* Bulk select buttons */}
-            <div className="ml-auto">
-              {!selectMode ? (
-                <Btn variant="secondary" size="sm" leftIcon={<FaCheckSquare size={12} />} onClick={enterSelectMode}>
-                  Seleccionar
-                </Btn>
-              ) : (
-                <div className="flex items-center gap-2">
-                  <span className={`text-xs font-semibold ${ds.muted}`}>{selectedIds.length} seleccionado{selectedIds.length !== 1 ? 's' : ''}</span>
-                  <Btn variant="secondary" size="sm" onClick={selectAll}>Todo</Btn>
-                  <Btn variant="secondary" size="sm" onClick={deselectAll}>Ninguno</Btn>
+            {((activeTab === 'productos' && canEliminarProducto)
+              || (activeTab === 'servicios' && canGestionarServicios)) && (
+              <div className="ml-auto">
+                {!selectMode ? (
                   <Btn
-                    variant="danger" size="sm"
-                    leftIcon={<FaTrash size={11} />}
-                    onClick={openBulkDeleteModal}
-                    disabled={selectedIds.length === 0}>
-                    Eliminar
+                    variant="secondary"
+                    size="sm"
+                    leftIcon={<FaCheckSquare size={12} />}
+                    onClick={enterSelectMode}
+                  >
+                    Seleccionar
                   </Btn>
-                  <Btn variant="secondary" size="sm" onClick={exitSelectMode}>Cancelar</Btn>
-                </div>
-              )}
-            </div>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <span className={`text-xs font-semibold ${ds.muted}`}>
+                      {selectedIds.length} seleccionado{selectedIds.length !== 1 ? 's' : ''}
+                    </span>
+                    <Btn variant="secondary" size="sm" onClick={selectAll}>Todo</Btn>
+                    <Btn variant="secondary" size="sm" onClick={deselectAll}>Ninguno</Btn>
+                    <Btn
+                      variant="danger"
+                      size="sm"
+                      leftIcon={<FaTrash size={11} />}
+                      onClick={openBulkDeleteModal}
+                      disabled={selectedIds.length === 0 || deleteBusy}
+                    >
+                      Eliminar
+                    </Btn>
+                    <Btn variant="secondary" size="sm" onClick={exitSelectMode}>Cancelar</Btn>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* VIEW: Catálogo de Ítems */}
           {activeTab === 'productos' && (
             <div className="flex-1 flex flex-col overflow-hidden">
               <div className="flex-1 overflow-y-auto p-5">
-                {filteredProductos.length === 0 ? (
-                  <EmptyState icon={<FaBoxOpen />} title="Sin productos" message="No hay productos que coincidan con los filtros aplicados. Presiona + para agregar." />
+                {!canVerProductos ? (
+                  <EmptyState
+                    icon={<FaBoxOpen />}
+                    title="Sin acceso al catálogo"
+                    message="Tu rol actual no cuenta con el permiso VER_PRODUCTOS."
+                  />
+                ) : paginatedProductos.length === 0 ? (
+                  <EmptyState
+                    icon={<FaBoxOpen />}
+                    title="Sin productos"
+                    message="No hay productos que coincidan con los filtros aplicados. Presiona + para agregar."
+                  />
                 ) : (
                   <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-                    {paginatedProductos.map(p => (
+                    {paginatedProductos.map((p) => (
                       <ProductCard
                         key={p.id}
                         item={p}
+                        apiMode={apiMode}
+                        canEdit={canEditarProducto}
+                        canDelete={canEliminarProducto}
+                        canVerCostos={canVerCostos}
                         selectMode={selectMode}
                         isSelected={selectedIds.includes(p.id)}
                         toggleSelect={toggleSelect}
-                        onEdit={() => { setEditItem(p); setPanel('add'); navigate('/inventario/nuevo-producto'); }}
-                        onDelete={() => setDeleteTarget({ type: 'producto', id: p.id, nombre: p.nombre })}
+                        onEdit={() => {
+                          setMenuOpen(false);
+                          setEditItem(p);
+                          navigate('/inventario/nuevo-producto');
+                        }}
+                        onToggleEstado={() => handleToggleEstado('producto', p)}
+                        onDelete={() =>
+                          setDeleteTarget({ type: 'producto', id: p.id, nombre: p.nombre })
+                        }
                         onInspectVariants={(prod) => setInspectingProduct(prod)}
                       />
                     ))}
@@ -1323,10 +1375,9 @@ const Inventario = () => {
                 )}
               </div>
 
-              {/* Barra de Paginación idéntica a Tesorería */}
               <PaginationBar
                 currentPage={safeProductPage}
-                totalItems={filteredProductos.length}
+                totalItems={totalProductosCount}
                 pageSize={PAGE_SIZE}
                 onPageChange={setCurrentPage}
                 itemLabel="productos"
@@ -1338,36 +1389,47 @@ const Inventario = () => {
           {activeTab === 'servicios' && (
             <div className="flex-1 flex flex-col overflow-hidden">
               <div className="flex-1 overflow-y-auto p-5">
-                {filteredServicios.length === 0 ? (
-                  <EmptyState icon={<FaBoxOpen />} title="Sin servicios" message="No hay servicios aún. Presiona + para agregar." />
+                {paginatedServicios.length === 0 ? (
+                  <EmptyState
+                    icon={<FaBoxOpen />}
+                    title="Sin servicios"
+                    message="No hay servicios aún. Presiona + para agregar."
+                  />
                 ) : (
                   <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-                    {paginatedServicios.map(s => (
+                    {paginatedServicios.map((s) => (
                       <ServicioCard
                         key={s.id}
                         item={s}
+                        apiMode={apiMode}
+                        canManageServicios={canGestionarServicios}
                         selectMode={selectMode}
                         isSelected={selectedIds.includes(s.id)}
                         toggleSelect={toggleSelect}
-                        onEdit={() => { setEditItem(s); setPanel('addServicio'); navigate('/inventario/nuevo-servicio'); }}
-                        onDelete={() => setDeleteTarget({ type: 'servicio', id: s.id, nombre: s.nombre })}
+                        onEdit={() => {
+                          setMenuOpen(false);
+                          setEditItem(s);
+                          navigate('/inventario/nuevo-servicio');
+                        }}
+                        onToggleEstado={() => handleToggleEstado('servicio', s)}
+                        onDelete={() =>
+                          setDeleteTarget({ type: 'servicio', id: s.id, nombre: s.nombre })
+                        }
                       />
                     ))}
                   </div>
                 )}
               </div>
 
-              {/* Barra de Paginación idéntica a Tesorería */}
               <PaginationBar
                 currentPage={safeServicioPage}
-                totalItems={filteredServicios.length}
+                totalItems={totalServiciosCount}
                 pageSize={PAGE_SIZE}
                 onPageChange={setCurrentPage}
                 itemLabel="servicios"
               />
             </div>
           )}
-
         </div>
 
         {/* Right Slide Panel */}
@@ -1380,8 +1442,9 @@ const Inventario = () => {
       </div>
 
       {/* Floating + button */}
-      {!isPanelOpen && !selectMode && (
+      {!isPanelOpen && !selectMode && (canCrearProducto || canGestionarServicios) && (
         <button
+          type="button"
           onClick={handlePlusClick}
           className="fixed bottom-8 right-8 w-14 h-14 rounded-full bg-[#1a1a1a] hover:bg-yellow-500 hover:text-black text-white shadow-2xl flex items-center justify-center transition-all duration-300 cursor-pointer hover:scale-110 active:scale-95 z-40"
         >
@@ -1389,7 +1452,7 @@ const Inventario = () => {
         </button>
       )}
 
-      {/* No lote alert */}
+      {/* No lote alert (offline mode) */}
       {noLoteAlert && (
         <div className={`fixed inset-0 ${ds.overlayBg} backdrop-blur-sm flex items-center justify-center z-50 p-4`}>
           <Card variant="raised" className="w-full max-w-sm flex flex-col gap-4 text-center">
@@ -1401,7 +1464,9 @@ const Inventario = () => {
             <div className="flex gap-3">
               <Btn variant="secondary" fullWidth onClick={() => setNoLoteAlert(false)}>Cerrar</Btn>
               <Btn
-                variant="primary" fullWidth onClick={() => { setNoLoteAlert(false); navigate('/lotes'); }}
+                variant="primary"
+                fullWidth
+                onClick={() => { setNoLoteAlert(false); navigate('/inventario/lotes'); }}
                 className="bg-yellow-500! text-black! hover:bg-yellow-400!"
               >
                 Ir a Lotes
@@ -1415,25 +1480,64 @@ const Inventario = () => {
       {inspectingProduct && (
         <VariantsInspectionModal
           product={inspectingProduct}
+          canVerCostos={canVerCostos}
           onClose={() => setInspectingProduct(null)}
           theme={theme}
           ds={ds}
         />
       )}
 
-      {/* Auth Delete Modal (Individual Delete) */}
+      {/* Auth Delete Modal */}
       {deleteTarget && (
         <AuthDeleteModal
           theme={theme}
           ds={ds}
+          busy={deleteBusy}
           label={deleteTarget.nombre}
-          onConfirm={() => {
-            if (deleteTarget.type === 'producto') deleteProducto(deleteTarget.id);
-            else deleteServicio(deleteTarget.id);
-            setDeleteTarget(null);
-          }}
+          onConfirm={handleConfirmSingleDelete}
           onCancel={() => setDeleteTarget(null)}
         />
+      )}
+
+      {/* 409 Conflict -> Offer Logical Deactivation Modal */}
+      {conflictDeactivateTarget && (
+        <div className={`fixed inset-0 ${ds.overlayBg} backdrop-blur-sm flex items-center justify-center z-50 p-4`}>
+          <Card variant="raised" className="w-full max-w-md flex flex-col gap-4 text-center">
+            <div className="w-12 h-12 rounded-full bg-amber-500/20 flex items-center justify-center mx-auto">
+              <FaExclamationTriangle className="text-amber-500" size={22} />
+            </div>
+            <div>
+              <h3 className={`font-bold text-lg ${ds.text}`}>
+                Eliminación bloqueada por historial contable
+              </h3>
+              <p className={`text-xs mt-1.5 ${ds.muted}`}>
+                {conflictDeactivateTarget.reason}
+              </p>
+              <p className={`text-xs mt-2 font-semibold ${ds.text}`}>
+                ¿Deseas desactivar lógicamente <strong>{conflictDeactivateTarget.nombre}</strong> para ocultarlo de nuevas operaciones sin perder trazabilidad en Kardex?
+              </p>
+            </div>
+            <div className="flex gap-3">
+              <Btn
+                variant="secondary"
+                fullWidth
+                disabled={deleteBusy}
+                onClick={() => setConflictDeactivateTarget(null)}
+              >
+                Cancelar
+              </Btn>
+              <Btn
+                variant="primary"
+                fullWidth
+                disabled={deleteBusy}
+                onClick={handleConfirmConflictDeactivate}
+                className="bg-amber-500! text-black! hover:bg-amber-400! font-bold"
+              >
+                {deleteBusy ? 'Desactivando…' : 'Desactivar Producto'}
+              </Btn>
+            </div>
+          </Card>
+        </div>
       )}
 
       {/* Bulk Delete Modal */}
@@ -1446,22 +1550,37 @@ const Inventario = () => {
               </div>
               <h3 className={`font-bold text-lg ${ds.text}`}>Eliminar Múltiples</h3>
               <p className={`text-sm mt-1 ${ds.muted}`}>
-                Confirma con tu contraseña para eliminar <strong>{selectedIds.length} elemento{selectedIds.length !== 1 ? 's' : ''}</strong> de forma permanente.
+                Confirma con tu contraseña para eliminar <strong>{selectedIds.length} elemento{selectedIds.length !== 1 ? 's' : ''}</strong>.
               </p>
             </div>
             {bulkPwdError && <p className="text-red-400 text-sm">{bulkPwdError}</p>}
             <input
               type="password"
               value={bulkPwd}
-              onChange={e => { setBulkPwd(e.target.value); setBulkPwdError(''); }}
+              disabled={deleteBusy}
+              onChange={(e) => { setBulkPwd(e.target.value); setBulkPwdError(''); }}
               placeholder="Contraseña"
               autoFocus
-              onKeyDown={e => e.key === 'Enter' && handleBulkDelete()}
+              onKeyDown={(e) => e.key === 'Enter' && handleBulkDelete()}
               className={`w-full px-4 py-2.5 border rounded-xl text-sm outline-none focus:ring-2 focus:ring-red-500 ${ds.inputDarkFilled}`}
             />
             <div className="flex gap-3">
-              <Btn variant="secondary" fullWidth onClick={() => setShowBulkModal(false)}>Cancelar</Btn>
-              <Btn variant="danger" fullWidth onClick={handleBulkDelete}>Eliminar Todo</Btn>
+              <Btn
+                variant="secondary"
+                fullWidth
+                disabled={deleteBusy}
+                onClick={() => setShowBulkModal(false)}
+              >
+                Cancelar
+              </Btn>
+              <Btn
+                variant="danger"
+                fullWidth
+                disabled={deleteBusy}
+                onClick={handleBulkDelete}
+              >
+                {deleteBusy ? 'Procesando…' : 'Confirmar'}
+              </Btn>
             </div>
           </Card>
         </div>
@@ -1471,4 +1590,3 @@ const Inventario = () => {
 };
 
 export default Inventario;
-

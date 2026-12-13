@@ -28,6 +28,7 @@ dist-ssr
 .env*.local
 .env.development
 .env.production
+.env.test
 .env.example
 
 # Configuración local de MCP si tiene credenciales hardcodeadas

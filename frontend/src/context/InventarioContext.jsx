@@ -1,9 +1,29 @@
-import React, { createContext, useContext, useState } from 'react';
+/* eslint-disable react-refresh/only-export-components */
+import React, { createContext, useCallback, useContext, useMemo, useState } from 'react';
 import { getVariantLabel } from '../utils/variantUtils';
 import { useAuth } from './AuthContext';
 import { applyTransfer } from '../utils/transferRules';
 import { getAuditLogs } from '../data/simulatedAudit';
 import { loadSucursales } from '../components/rendiciones/rendicionesUtils';
+import { usePermission } from '../hooks/usePermission';
+import { getAuthToken, isApiEnabled } from '../services/apiClient';
+import catalogoService, {
+  formatCatalogoApiError,
+  isLoteActivo,
+  isUuid,
+} from '../services/catalogoService';
+import {
+  useAlmacenesQuery,
+  useCatalogoInvalidation,
+  useCategoriasQuery,
+  useKardexQuery,
+  useLotesQuery,
+  useProductosQuery,
+  useQueryClient,
+  useServiciosQuery,
+  useTraspasosQuery,
+} from '../hooks/useCatalogoQueries';
+import { iamKeys } from '../lib/queryClient';
 
 const InventarioContext = createContext();
 export const useInventario = () => useContext(InventarioContext);
@@ -536,8 +556,22 @@ const DEFAULT_KARDEX_MOVIMIENTOS = [
 
 export const InventarioProvider = ({ children }) => {
   const { user } = useAuth();
-  const [transpasos, setTranspasos] = useState(() => load('ersoft_transpasos', []));
-  const [productos, setProductos] = useState(() => {
+  const { can } = usePermission();
+  const queryClient = useQueryClient();
+  const {
+    onCategoriasMutated,
+    onProductosMutated,
+    onServiciosMutated,
+    onImportConfirmed,
+    onStockMovement,
+    onAlmacenesMutated,
+    onLotesMutated,
+  } = useCatalogoInvalidation();
+
+  const apiMode = isApiEnabled();
+
+  const [localTranspasos, setLocalTranspasos] = useState(() => load('ersoft_transpasos', []));
+  const [localProductos, setLocalProductos] = useState(() => {
     const data = load('ersoft_productos', null);
     if (!data || data.length === 0) {
       save('ersoft_productos', DEFAULT_PRODUCTOS);
@@ -545,7 +579,7 @@ export const InventarioProvider = ({ children }) => {
     }
     return data.map(p => ({
       ...p,
-      costo: p.costo || 0,
+      costo: p.costo ?? 0,
       ventas_acumuladas: Number(p.ventas_acumuladas != null ? p.ventas_acumuladas : Math.floor(Math.random() * 45)),
       unidadMedida: p.unidadMedida || 'NIU',
       permite_decimales: Boolean(p.permite_decimales || ['KGM', 'MTR', 'LTR', 'Kilogramo'].includes(p.unidadMedida)),
@@ -554,7 +588,7 @@ export const InventarioProvider = ({ children }) => {
     }));
   });
 
-  const [servicios, setServicios] = useState(() => {
+  const [localServicios, setLocalServicios] = useState(() => {
     const data = load('ersoft_servicios', null);
     if (!data || data.length === 0) {
       save('ersoft_servicios', DEFAULT_SERVICIOS);
@@ -567,7 +601,7 @@ export const InventarioProvider = ({ children }) => {
     }));
   });
 
-  const [lotes, setLotes] = useState(() => {
+  const [localLotes, setLocalLotes] = useState(() => {
     const data = load('ersoft_lotes', []);
     if (!data || data.length === 0) {
       const defaultLotes = [
@@ -580,14 +614,14 @@ export const InventarioProvider = ({ children }) => {
     return data.map(l => ({ ...l, almacenId: l.almacenId || 101 }));
   });
 
-  const [categorias, setCategorias] = useState(() =>
+  const [localCategorias, setLocalCategorias] = useState(() =>
     load('ersoft_categorias', {
       productos: ['Polos', 'Casacas', 'Pantalones', 'Zapatillas', 'Telas', 'Avíos y Fornituras', 'Mochilas y Bolsos'],
       servicios: ['Servicios Textiles', 'Bordados', 'Moldería y Corte'],
     })
   );
 
-  const [arbolCategorias, setArbolCategorias] = useState(() => {
+  const [localArbolCategorias, setLocalArbolCategorias] = useState(() => {
     const tree = load('ersoft_arbol_categorias', null);
     if (!tree || tree.length === 0) {
       save('ersoft_arbol_categorias', DEFAULT_ARBOL_CATEGORIAS);
@@ -596,13 +630,13 @@ export const InventarioProvider = ({ children }) => {
     return tree;
   });
 
-  const [almacenes, setAlmacenes] = useState(() => load('ersoft_almacenes', DEFAULT_ALMACENES));
+  const [localAlmacenes, setLocalAlmacenes] = useState(() => load('ersoft_almacenes', DEFAULT_ALMACENES));
 
-  // Kardex Historial (Saved Snapshots)
+  // Kardex Historial (Saved Snapshots — client-side operational snapshots)
   const [kardexHistorial, setKardexHistorial] = useState(() => load('ersoft_kardex_historial', []));
 
   // Kardex Movimientos (Official Valorized General Ledger)
-  const [kardexMovimientos, setKardexMovimientos] = useState(() => {
+  const [localKardexMovimientos, setLocalKardexMovimientos] = useState(() => {
     const data = load('ersoft_kardex_movimientos', null);
     if (!data || data.length === 0) {
       save('ersoft_kardex_movimientos', DEFAULT_KARDEX_MOVIMIENTOS);
@@ -611,13 +645,105 @@ export const InventarioProvider = ({ children }) => {
     return data;
   });
 
+  // ── Queries compartidas en modo API (TanStack Query, 0 fetch en useEffect) ──
+  const canVerProductos = can('inventario_catalogo', 'VER_PRODUCTOS');
+  const canVerKardex = can('logistica', 'VER_KARDEX');
+  const canVerTraspasos = can('logistica', 'VER_TRASPASOS');
+
+  const categoriasQuery = useCategoriasQuery();
+  const almacenesQuery = useAlmacenesQuery();
+  const lotesSharedParams = useMemo(() => ({ limit: 100, offset: 0 }), []);
+  const sharedPageParams = useMemo(() => ({ limit: 100, offset: 0 }), []);
+
+  const lotesQuery = useLotesQuery(lotesSharedParams);
+  const productosQuery = useProductosQuery(sharedPageParams, {
+    enabled: canVerProductos,
+  });
+  const serviciosQuery = useServiciosQuery(sharedPageParams);
+  const kardexQuery = useKardexQuery(sharedPageParams, {
+    enabled: canVerKardex,
+  });
+  const traspasosQuery = useTraspasosQuery(sharedPageParams, {
+    enabled: canVerTraspasos,
+  });
+
+  // Estado compartido derivado sin sincronizaciones setState en useEffect
+  const almacenes = useMemo(
+    () => (apiMode ? (almacenesQuery.data?.items ?? []) : localAlmacenes),
+    [apiMode, almacenesQuery.data, localAlmacenes],
+  );
+
+  const lotes = useMemo(
+    () => (apiMode ? (lotesQuery.data?.items ?? []) : localLotes),
+    [apiMode, lotesQuery.data, localLotes],
+  );
+
+  const arbolCategorias = useMemo(
+    () => (apiMode ? (categoriasQuery.data?.tree ?? []) : localArbolCategorias),
+    [apiMode, categoriasQuery.data, localArbolCategorias],
+  );
+
+  const categorias = useMemo(() => {
+    if (!apiMode) return localCategorias;
+    return categoriasQuery.data?.flatCategorias ?? { productos: [], servicios: [] };
+  }, [apiMode, categoriasQuery.data, localCategorias]);
+
+  const productos = useMemo(
+    () => (apiMode ? (productosQuery.data?.items ?? []) : localProductos),
+    [apiMode, productosQuery.data, localProductos],
+  );
+
+  const servicios = useMemo(
+    () => (apiMode ? (serviciosQuery.data?.items ?? []) : localServicios),
+    [apiMode, serviciosQuery.data, localServicios],
+  );
+
+  const kardexMovimientos = useMemo(
+    () => (apiMode ? (kardexQuery.data?.items ?? []) : localKardexMovimientos),
+    [apiMode, kardexQuery.data, localKardexMovimientos],
+  );
+
+  const transpasos = useMemo(
+    () => (apiMode ? (traspasosQuery.data?.items ?? []) : localTranspasos),
+    [apiMode, traspasosQuery.data, localTranspasos],
+  );
+
+  const getCachedSucursalesMap = useCallback(() => {
+    const cached = queryClient.getQueryData(iamKeys.sucursales());
+    return Array.isArray(cached)
+      ? new Map(cached.map((b) => [String(b.id), b]))
+      : null;
+  }, [queryClient]);
+
   const operarTranspaso = (command) => {
+    if (apiMode && getAuthToken()) {
+      return (async () => {
+        const sucursalesMap = getCachedSucursalesMap();
+        let record;
+        if (command.type === 'ENVIAR') {
+          record = await catalogoService.createTraspaso(command, { sucursalesMap });
+        } else if (command.type === 'ACEPTAR') {
+          record = await catalogoService.aprobarTraspaso(command.id, { sucursalesMap });
+        } else if (command.type === 'RECHAZAR') {
+          record = await catalogoService.rechazarTraspaso(
+            command.id,
+            command.motivo,
+            { sucursalesMap },
+          );
+        } else {
+          throw new Error('Acción de traspaso inválida.');
+        }
+        await onStockMovement();
+        return record;
+      })();
+    }
+
     const current = {
-      productos: load('ersoft_productos', productos),
-      lotes: load('ersoft_lotes', lotes),
-      almacenes: load('ersoft_almacenes', almacenes),
-      kardexMovimientos: load('ersoft_kardex_movimientos', kardexMovimientos),
-      transpasos: load('ersoft_transpasos', transpasos),
+      productos: load('ersoft_productos', localProductos),
+      lotes: load('ersoft_lotes', localLotes),
+      almacenes: load('ersoft_almacenes', localAlmacenes),
+      kardexMovimientos: load('ersoft_kardex_movimientos', localKardexMovimientos),
+      transpasos: load('ersoft_transpasos', localTranspasos),
     };
     const { next, transfer, audit } = applyTransfer(current, command, user, loadSucursales());
     const writes = {
@@ -632,16 +758,17 @@ export const InventarioProvider = ({ children }) => {
       Object.entries(previous).forEach(([key, value]) => value === null ? localStorage.removeItem(key) : localStorage.setItem(key, value));
       throw error;
     }
-    setProductos(next.productos);
-    setLotes(next.lotes);
-    setKardexMovimientos(next.kardexMovimientos);
-    setTranspasos(next.transpasos);
+    setLocalProductos(next.productos);
+    setLocalLotes(next.lotes);
+    setLocalKardexMovimientos(next.kardexMovimientos);
+    setLocalTranspasos(next.transpasos);
     return transfer;
   };
 
   // ── Kardex Ledger Operations ──────────────────────────────────
   const addKardexMovimiento = (mov) => {
-    setKardexMovimientos(prev => {
+    if (apiMode) return;
+    setLocalKardexMovimientos(prev => {
       const prevProductMovs = prev.filter(m => String(m.productoId) === String(mov.productoId));
       const lastMov = prevProductMovs[0]; // newest is first
       const prevStock = lastMov ? parseFloat(lastMov.saldoFisico || 0) : 0;
@@ -698,41 +825,84 @@ export const InventarioProvider = ({ children }) => {
     varianteId = null,
     almacenId,
     loteId,
-    tipoAjuste, // 'AJUSTE_POSITIVO' | 'AJUSTE_NEGATIVO'
+    tipoAjuste,
+    tipo_movimiento,
     cantidad,
     costoUnitario,
+    documento_referencia,
+    ubicacion_fisica,
     motivo,
     usuario,
   }) => {
-    const prod = productos.find(p => p.id === productoId);
+    if (apiMode && getAuthToken()) {
+      return (async () => {
+        try {
+          const item = await catalogoService.createKardexAjuste({
+            almacen_id: almacenId,
+            lote_id: loteId || null,
+            producto_id: productoId,
+            variante_id: varianteId || null,
+            tipo_movimiento: tipo_movimiento || tipoAjuste,
+            cantidad,
+            costo_unitario: costoUnitario,
+            documento_referencia,
+            ubicacion_fisica,
+            motivo,
+          });
+          await onStockMovement();
+          return { success: true, item };
+        } catch (err) {
+          return {
+            success: false,
+            error: formatCatalogoApiError(err, 'No se pudo registrar el ajuste en Kardex.'),
+          };
+        }
+      })();
+    }
+
+    const prod = localProductos.find(p => String(p.id) === String(productoId));
     if (!prod) return { success: false, error: 'Producto no encontrado' };
 
     const cantNum = parseFloat(cantidad) || 0;
     if (cantNum <= 0) return { success: false, error: 'La cantidad debe ser mayor a 0' };
 
-    const delta = tipoAjuste === 'AJUSTE_POSITIVO' ? cantNum : -cantNum;
+    const resolvedTipo = tipo_movimiento || tipoAjuste || 'AJUSTE_POSITIVO';
+    const isNegative = ['AJUSTE_NEGATIVO', 'MERMA'].includes(resolvedTipo);
+    const delta = isNegative ? -cantNum : cantNum;
     const cost = parseFloat(costoUnitario != null ? costoUnitario : (prod.costo || 0));
 
     let varianteDesc = '-';
     let targetSku = prod.codigoBarras || `SKU-${prod.id}`;
     if (varianteId && prod.variantes?.length) {
-      const v = prod.variantes.find(vr => vr.id === varianteId);
+      const v = prod.variantes.find(vr => String(vr.id) === String(varianteId));
       if (v) {
         varianteDesc = getVariantLabel(v);
         targetSku = v.sku || v.barcode || targetSku;
       }
     }
 
-    const alm = almacenes.find(a => String(a.id) === String(almacenId));
-    const lt = lotes.find(l => String(l.id) === String(loteId));
+    const alm = localAlmacenes.find(a => String(a.id) === String(almacenId));
+    const lt = localLotes.find(l => String(l.id) === String(loteId));
+
+    // Validate no negative stock in local mode
+    if (isNegative) {
+      if (varianteId && prod.variantes?.length) {
+        const vr = prod.variantes.find(v => String(v.id) === String(varianteId));
+        if (vr && (parseFloat(vr.stock) || 0) < cantNum) {
+          return { success: false, error: 'Stock insuficiente en la variante seleccionada.' };
+        }
+      } else if ((parseFloat(prod.stock) || 0) < cantNum) {
+        return { success: false, error: 'Stock insuficiente para realizar la salida.' };
+      }
+    }
 
     // Update physical product stock
-    setProductos(prev => {
+    setLocalProductos(prev => {
       const next = prev.map(p => {
-        if (p.id !== productoId) return p;
+        if (String(p.id) !== String(productoId)) return p;
         if (varianteId && p.variantes?.length) {
           const nextVars = p.variantes.map(vr => {
-            if (vr.id !== varianteId) return vr;
+            if (String(vr.id) !== String(varianteId)) return vr;
             return { ...vr, stock: Math.max(0, (parseFloat(vr.stock) || 0) + delta) };
           });
           const totalStk = nextVars.reduce((sum, vr) => sum + (parseFloat(vr.stock) || 0), 0);
@@ -754,7 +924,7 @@ export const InventarioProvider = ({ children }) => {
       almacenNombre: alm?.nombre || 'Almacén Central',
       loteId,
       loteNombre: lt?.nombre || lt?.nombreLote || 'Lote Activo',
-      tipoMovimiento: tipoAjuste,
+      tipoMovimiento: resolvedTipo,
       cantidad: delta,
       costoUnitario: cost,
       motivo: motivo || 'Ajuste manual de inventario',
@@ -766,6 +936,14 @@ export const InventarioProvider = ({ children }) => {
 
   // ── Producto CRUD ──────────────────────────────────────────────
   const addProducto = (p) => {
+    if (apiMode && getAuthToken()) {
+      return (async () => {
+        const created = await catalogoService.createProducto(p);
+        await onProductosMutated();
+        return created;
+      })();
+    }
+
     const isDecimal = Boolean(p.permite_decimales || ['KGM', 'MTR', 'LTR', 'Kilogramo'].includes(p.unidadMedida));
     const stockVal = isDecimal ? (parseFloat(p.stock) || 0) : (parseInt(p.stock, 10) || 0);
 
@@ -781,13 +959,12 @@ export const InventarioProvider = ({ children }) => {
       variantes: Array.isArray(p.variantes) ? p.variantes : [],
     };
 
-    const updated = [...productos, newProd];
-    setProductos(updated);
+    const updated = [...localProductos, newProd];
+    setLocalProductos(updated);
     save('ersoft_productos', updated);
 
-    // If stock > 0, automatically generate INVENTARIO_INICIAL record in kardex ledger
-    const alm = almacenes.find(a => String(a.id) === String(p.almacenId));
-    const lt = lotes.find(l => String(l.id) === String(p.loteId));
+    const alm = localAlmacenes.find(a => String(a.id) === String(p.almacenId));
+    const lt = localLotes.find(l => String(l.id) === String(p.loteId));
 
     if (newProd.tipoProducto === 'VARIANTES' && newProd.variantes?.length > 0) {
       newProd.variantes.forEach(vr => {
@@ -834,8 +1011,16 @@ export const InventarioProvider = ({ children }) => {
   };
 
   const updateProducto = (id, data) => {
-    const updated = productos.map(p => {
-      if (p.id !== id) return p;
+    if (apiMode && getAuthToken() && isUuid(id)) {
+      return (async () => {
+        const saved = await catalogoService.updateProducto(id, data);
+        await onProductosMutated();
+        return saved;
+      })();
+    }
+
+    const updated = localProductos.map(p => {
+      if (String(p.id) !== String(id)) return p;
       const isDecimal = Boolean(data.permite_decimales != null ? data.permite_decimales : p.permite_decimales);
       const stockVal = data.stock != null
         ? (isDecimal ? parseFloat(data.stock) : parseInt(data.stock, 10))
@@ -849,14 +1034,33 @@ export const InventarioProvider = ({ children }) => {
         precio: data.precio != null ? parseFloat(data.precio) : p.precio,
       };
     });
-    setProductos(updated);
+    setLocalProductos(updated);
     save('ersoft_productos', updated);
+    return updated.find(p => String(p.id) === String(id)) || null;
+  };
+
+  const toggleProductoEstado = (id, activo) => {
+    if (apiMode && getAuthToken() && isUuid(id)) {
+      return (async () => {
+        const saved = await catalogoService.toggleProductoEstado(id, activo);
+        await onProductosMutated();
+        return saved;
+      })();
+    }
+
+    const updated = localProductos.map(p =>
+      String(p.id) === String(id) ? { ...p, activo: Boolean(activo) } : p
+    );
+    setLocalProductos(updated);
+    save('ersoft_productos', updated);
+    return updated.find(p => String(p.id) === String(id)) || null;
   };
 
   const bulkUpdateStock = (changes) => {
-    setProductos(prev => {
+    if (apiMode) return;
+    setLocalProductos(prev => {
       const updated = prev.map(p => {
-        const change = changes.find(c => c.id === p.id);
+        const change = changes.find(c => String(c.id) === String(p.id));
         if (!change) return p;
         const newStock = Math.max(0, (p.stock || 0) + change.delta);
         return { ...p, stock: newStock };
@@ -867,18 +1071,27 @@ export const InventarioProvider = ({ children }) => {
   };
 
   const deleteProducto = (id) => {
-    setProductos(prev => {
-      const updated = prev.filter(p => p.id !== id);
+    if (apiMode && getAuthToken() && isUuid(id)) {
+      return (async () => {
+        const res = await catalogoService.deleteProducto(id);
+        await onProductosMutated();
+        return res;
+      })();
+    }
+
+    setLocalProductos(prev => {
+      const updated = prev.filter(p => String(p.id) !== String(id));
       save('ersoft_productos', updated);
       return updated;
     });
+    return { ok: true };
   };
 
   const isBarcodeInUse = (barcode, excludeId = null) => {
     if (!barcode || String(barcode).trim() === '') return false;
     const clean = String(barcode).trim();
     return productos.some(p => {
-      if (p.id === excludeId) return false;
+      if (excludeId !== null && String(p.id) === String(excludeId)) return false;
       if (p.codigoBarras && String(p.codigoBarras).trim() === clean) return true;
       if (p.variantes?.some(v => v.barcode && String(v.barcode).trim() === clean)) return true;
       return false;
@@ -887,132 +1100,317 @@ export const InventarioProvider = ({ children }) => {
 
   // ── Servicio CRUD ──────────────────────────────────────────────
   const addServicio = (s) => {
-    const updated = [...servicios, { ...s, id: Date.now(), ventas_acumuladas: Number(s.ventas_acumuladas || 0) }];
-    setServicios(updated);
+    if (apiMode && getAuthToken()) {
+      return (async () => {
+        const created = await catalogoService.createServicio(s);
+        await onServiciosMutated();
+        return created;
+      })();
+    }
+
+    const created = { ...s, id: Date.now(), ventas_acumuladas: Number(s.ventas_acumuladas || 0) };
+    const updated = [...localServicios, created];
+    setLocalServicios(updated);
     save('ersoft_servicios', updated);
+    return created;
   };
 
   const updateServicio = (id, data) => {
-    const updated = servicios.map(s => s.id === id ? { ...s, ...data } : s);
-    setServicios(updated);
+    if (apiMode && getAuthToken() && isUuid(id)) {
+      return (async () => {
+        const saved = await catalogoService.updateServicio(id, data);
+        await onServiciosMutated();
+        return saved;
+      })();
+    }
+
+    const updated = localServicios.map(s => String(s.id) === String(id) ? { ...s, ...data } : s);
+    setLocalServicios(updated);
     save('ersoft_servicios', updated);
+    return updated.find(s => String(s.id) === String(id)) || null;
+  };
+
+  const toggleServicioEstado = (id, activo) => {
+    if (apiMode && getAuthToken() && isUuid(id)) {
+      return (async () => {
+        const saved = await catalogoService.toggleServicioEstado(id, activo);
+        await onServiciosMutated();
+        return saved;
+      })();
+    }
+
+    const updated = localServicios.map(s =>
+      String(s.id) === String(id) ? { ...s, activo: Boolean(activo) } : s
+    );
+    setLocalServicios(updated);
+    save('ersoft_servicios', updated);
+    return updated.find(s => String(s.id) === String(id)) || null;
   };
 
   const deleteServicio = (id) => {
-    setServicios(prev => {
-      const updated = prev.filter(s => s.id !== id);
+    if (apiMode && getAuthToken() && isUuid(id)) {
+      return (async () => {
+        const res = await catalogoService.deleteServicio(id);
+        await onServiciosMutated();
+        return res;
+      })();
+    }
+
+    setLocalServicios(prev => {
+      const updated = prev.filter(s => String(s.id) !== String(id));
       save('ersoft_servicios', updated);
       return updated;
     });
+    return { ok: true };
   };
 
   // ── Lotes ──────────────────────────────────────────────────────
-  const createLote = (nombre, almacenId) => {
+  const createLote = (nombreOrObj, almacenId) => {
+    const input =
+      typeof nombreOrObj === 'object' && nombreOrObj !== null
+        ? nombreOrObj
+        : { nombre: nombreOrObj, almacenId };
+
+    if (apiMode && getAuthToken()) {
+      return (async () => {
+        const created = await catalogoService.createLote(input);
+        await onLotesMutated();
+        return created;
+      })();
+    }
+
     const lote = {
       id: Date.now(),
-      nombre,
-      almacenId: Number(almacenId),
+      nombre: String(input.nombre || '').trim(),
+      almacenId: Number(input.almacenId ?? input.almacen_id),
       fechaCreacion: new Date().toLocaleDateString('es-PE'),
       fechaCierre: null,
       estado: 'Activo',
       totalProductos: 0,
     };
-    const updated = [lote, ...lotes];
-    setLotes(updated);
+    const updated = [lote, ...localLotes];
+    setLocalLotes(updated);
     save('ersoft_lotes', updated);
     return lote;
   };
 
-  const cerrarLote = (id) => {
-    const updated = lotes.map(l =>
-      l.id === id ? { ...l, estado: 'Cerrado', fechaCierre: new Date().toLocaleDateString('es-PE') } : l
+  const updateLote = (id, input) => {
+    if (apiMode && getAuthToken() && isUuid(id)) {
+      return (async () => {
+        const saved = await catalogoService.updateLote(id, input);
+        await onLotesMutated();
+        return saved;
+      })();
+    }
+
+    const updated = localLotes.map(l =>
+      String(l.id) === String(id) ? { ...l, ...input } : l
     );
-    setLotes(updated);
+    setLocalLotes(updated);
     save('ersoft_lotes', updated);
+    return updated.find(l => String(l.id) === String(id)) || null;
   };
 
+  const changeLoteEstado = (id, nuevoEstado) => {
+    if (apiMode && getAuthToken() && isUuid(id)) {
+      return (async () => {
+        const saved = await catalogoService.changeLoteEstado(id, nuevoEstado);
+        await onLotesMutated();
+        return saved;
+      })();
+    }
+
+    const normalized = String(nuevoEstado || '').toUpperCase();
+    const localEstado = normalized === 'ACTIVO' ? 'Activo' : 'Cerrado';
+    const updated = localLotes.map(l =>
+      String(l.id) === String(id)
+        ? {
+            ...l,
+            estado: localEstado,
+            fechaCierre: localEstado === 'Cerrado' ? new Date().toLocaleDateString('es-PE') : null,
+          }
+        : l
+    );
+    setLocalLotes(updated);
+    save('ersoft_lotes', updated);
+    return updated.find(l => String(l.id) === String(id)) || null;
+  };
+
+  const cerrarLote = (id) => changeLoteEstado(id, 'CERRADO');
+
   const deleteLote = (id) => {
-    const updated = lotes.filter(l => l.id !== id);
-    setLotes(updated);
+    if (apiMode && getAuthToken() && isUuid(id)) {
+      return changeLoteEstado(id, 'CERRADO');
+    }
+
+    const updated = localLotes.filter(l => String(l.id) !== String(id));
+    setLocalLotes(updated);
     save('ersoft_lotes', updated);
 
-    setProductos(prev => {
-      const next = prev.filter(p => p.loteId !== id);
+    setLocalProductos(prev => {
+      const next = prev.filter(p => String(p.loteId) !== String(id));
       if (next.length !== prev.length) save('ersoft_productos', next);
       return next;
     });
   };
 
-  const loteActivo = lotes.find(l => l.estado === 'Activo') || null;
+  const loteActivo = useMemo(
+    () => lotes.find(l => isLoteActivo(l)) || null,
+    [lotes],
+  );
 
   const incrementLoteCount = (loteId) => {
-    const updated = lotes.map(l =>
-      l.id === loteId ? { ...l, totalProductos: (l.totalProductos || 0) + 1 } : l
+    if (apiMode) return;
+    const updated = localLotes.map(l =>
+      String(l.id) === String(loteId) ? { ...l, totalProductos: (l.totalProductos || 0) + 1 } : l
     );
-    setLotes(updated);
+    setLocalLotes(updated);
     save('ersoft_lotes', updated);
   };
 
   // ── Almacenes CRUD ──────────────────────────────────────────────
-  const addAlmacen = (nombre, sucursalId) => {
+  const addAlmacen = (nombreOrObj, sucursalId) => {
+    const input =
+      typeof nombreOrObj === 'object' && nombreOrObj !== null
+        ? nombreOrObj
+        : { nombre: nombreOrObj, sucursalId };
+
+    if (apiMode && getAuthToken()) {
+      return (async () => {
+        const created = await catalogoService.createAlmacen(input);
+        await onAlmacenesMutated();
+        return created;
+      })();
+    }
+
     const newAlmacen = {
       id: Date.now(),
-      nombre: nombre.trim(),
-      sucursalId,
+      nombre: String(input.nombre || '').trim(),
+      sucursalId: input.sucursalId ?? input.sucursal_id,
+      activo: true,
       fechaCreacion: new Date().toLocaleDateString('es-PE'),
     };
-    setAlmacenes(prev => {
+    setLocalAlmacenes(prev => {
       const updated = [...prev, newAlmacen];
       save('ersoft_almacenes', updated);
       return updated;
     });
+    return newAlmacen;
+  };
+
+  const updateAlmacen = (almacenId, input) => {
+    if (apiMode && getAuthToken() && isUuid(almacenId)) {
+      return (async () => {
+        const saved = await catalogoService.updateAlmacen(almacenId, input);
+        await onAlmacenesMutated();
+        return saved;
+      })();
+    }
+
+    setLocalAlmacenes(prev => {
+      const updated = prev.map(w =>
+        String(w.id) === String(almacenId) ? { ...w, ...input } : w
+      );
+      save('ersoft_almacenes', updated);
+      return updated;
+    });
+    return null;
+  };
+
+  const toggleAlmacenEstado = (almacenId, activo) => {
+    if (apiMode && getAuthToken() && isUuid(almacenId)) {
+      return (async () => {
+        const saved = await catalogoService.toggleAlmacenEstado(almacenId, activo);
+        await onAlmacenesMutated();
+        return saved;
+      })();
+    }
+
+    setLocalAlmacenes(prev => {
+      const updated = prev.map(w =>
+        String(w.id) === String(almacenId) ? { ...w, activo: Boolean(activo) } : w
+      );
+      save('ersoft_almacenes', updated);
+      return updated;
+    });
+    return null;
   };
 
   const deleteAlmacen = (almacenId) => {
-    setAlmacenes(prev => {
-      const updated = prev.filter(w => w.id !== almacenId);
+    if (apiMode && getAuthToken() && isUuid(almacenId)) {
+      return toggleAlmacenEstado(almacenId, false);
+    }
+
+    setLocalAlmacenes(prev => {
+      const updated = prev.filter(w => String(w.id) !== String(almacenId));
       save('ersoft_almacenes', updated);
       return updated;
     });
 
-    const lotesToDelete = lotes.filter(l => l.almacenId === almacenId);
-    const loteIdsToDelete = lotesToDelete.map(l => l.id);
+    const lotesToDelete = localLotes.filter(l => String(l.almacenId) === String(almacenId));
+    const loteIdsToDelete = lotesToDelete.map(l => String(l.id));
 
     if (loteIdsToDelete.length > 0) {
-      setLotes(prev => {
-        const updated = prev.filter(l => !loteIdsToDelete.includes(l.id));
+      setLocalLotes(prev => {
+        const updated = prev.filter(l => !loteIdsToDelete.includes(String(l.id)));
         save('ersoft_lotes', updated);
         return updated;
       });
 
-      setProductos(prev => {
-        const updated = prev.filter(p => !loteIdsToDelete.includes(p.loteId));
+      setLocalProductos(prev => {
+        const updated = prev.filter(p => !loteIdsToDelete.includes(String(p.loteId)));
         save('ersoft_productos', updated);
         return updated;
       });
     }
+    return { ok: true };
   };
 
-  // ── Categorias (Flat legacy) ──────────────────────────────────
+  // ── Categorias (Flat legacy + API bridge) ─────────────────────
   const addCategoria = (tipo, nombre) => {
-    const cleanName = nombre.trim();
-    if (!cleanName) return;
-    setCategorias(prev => {
+    const cleanName = String(nombre || '').trim();
+    if (!cleanName) return null;
+
+    if (apiMode && getAuthToken()) {
+      return (async () => {
+        const created = await catalogoService.createCategoria({
+          nivel: 'FAMILIA',
+          nombre: cleanName,
+        });
+        await onCategoriasMutated();
+        return created;
+      })();
+    }
+
+    setLocalCategorias(prev => {
       const currentList = prev[tipo] || [];
       if (currentList.includes(cleanName)) return prev;
       const updated = { ...prev, [tipo]: [...currentList, cleanName] };
       save('ersoft_categorias', updated);
       return updated;
     });
+    return cleanName;
   };
 
   const removeCategoria = (tipo, nombre) => {
-    const updated = { ...categorias, [tipo]: (categorias[tipo] || []).filter(c => c !== nombre) };
-    setCategorias(updated);
+    if (apiMode && getAuthToken()) {
+      const match = (categoriasQuery.data?.items || []).find(
+        (n) => String(n.nombre).toLowerCase() === String(nombre || '').trim().toLowerCase(),
+      );
+      if (!match) return Promise.resolve(null);
+      return (async () => {
+        const res = await catalogoService.deleteCategoria(match.id);
+        await onCategoriasMutated();
+        return res;
+      })();
+    }
+
+    const updated = { ...localCategorias, [tipo]: (localCategorias[tipo] || []).filter(c => c !== nombre) };
+    setLocalCategorias(updated);
     save('ersoft_categorias', updated);
 
     if (tipo === 'productos') {
-      setProductos(prev => {
+      setLocalProductos(prev => {
         const next = prev.map(p => {
           let cats = p.categorias || (p.categoria ? [p.categoria] : []);
           if (cats.includes(nombre)) {
@@ -1025,7 +1423,7 @@ export const InventarioProvider = ({ children }) => {
         return next;
       });
     } else if (tipo === 'servicios') {
-      setServicios(prev => {
+      setLocalServicios(prev => {
         const next = prev.map(s => {
           let cats = s.categorias || (s.categoria ? [s.categoria] : []);
           if (cats.includes(nombre)) {
@@ -1038,105 +1436,195 @@ export const InventarioProvider = ({ children }) => {
         return next;
       });
     }
+    return { ok: true };
   };
 
   // ── 3-Level Hierarchical Tree (Familia -> Categoria -> Subcategoria) ──
-  const addFamilia = (nombre) => {
-    const clean = nombre.trim();
-    if (!clean) return;
+  const addFamilia = (nombre, extra = {}) => {
+    const clean = String(nombre || '').trim();
+    if (!clean) return null;
+
+    if (apiMode && getAuthToken()) {
+      return (async () => {
+        const created = await catalogoService.createCategoria({
+          nivel: 'FAMILIA',
+          nombre: clean,
+          ...extra,
+        });
+        await onCategoriasMutated();
+        return created;
+      })();
+    }
+
     const newFam = {
       id: `fam-${Date.now()}`,
       nombre: clean,
       categorias: [],
     };
-    setArbolCategorias(prev => {
+    setLocalArbolCategorias(prev => {
       const next = [...prev, newFam];
       save('ersoft_arbol_categorias', next);
       return next;
     });
+    return newFam;
   };
 
-  const updateFamilia = (id, nombre) => {
-    const clean = nombre.trim();
-    if (!clean) return;
-    setArbolCategorias(prev => {
-      const next = prev.map(f => f.id === id ? { ...f, nombre: clean } : f);
+  const updateFamilia = (id, nombre, extra = {}) => {
+    const clean = String(nombre || '').trim();
+    if (!clean) return null;
+
+    if (apiMode && getAuthToken() && isUuid(id)) {
+      return (async () => {
+        const saved = await catalogoService.updateCategoria(id, {
+          parent_id: null,
+          nombre: clean,
+          ...extra,
+        });
+        await onCategoriasMutated();
+        return saved;
+      })();
+    }
+
+    setLocalArbolCategorias(prev => {
+      const next = prev.map(f => String(f.id) === String(id) ? { ...f, nombre: clean } : f);
       save('ersoft_arbol_categorias', next);
       return next;
     });
+    return null;
   };
 
   const deleteFamilia = (id) => {
-    setArbolCategorias(prev => {
-      const next = prev.filter(f => f.id !== id);
+    if (apiMode && getAuthToken() && isUuid(id)) {
+      return (async () => {
+        const res = await catalogoService.deleteCategoria(id);
+        await onCategoriasMutated();
+        return res;
+      })();
+    }
+
+    setLocalArbolCategorias(prev => {
+      const next = prev.filter(f => String(f.id) !== String(id));
       save('ersoft_arbol_categorias', next);
       return next;
     });
+    return { ok: true };
   };
 
-  const addCategoriaNode = (familiaId, nombre) => {
-    const clean = nombre.trim();
-    if (!clean) return;
+  const addCategoriaNode = (familiaId, nombre, extra = {}) => {
+    const clean = String(nombre || '').trim();
+    if (!clean) return null;
+
+    if (apiMode && getAuthToken() && isUuid(familiaId)) {
+      return (async () => {
+        const created = await catalogoService.createCategoria({
+          nivel: 'CATEGORIA',
+          parent_id: familiaId,
+          nombre: clean,
+          ...extra,
+        });
+        await onCategoriasMutated();
+        return created;
+      })();
+    }
+
     const newCat = {
       id: `cat-${Date.now()}`,
       nombre: clean,
       subcategorias: [],
     };
-    setArbolCategorias(prev => {
+    setLocalArbolCategorias(prev => {
       const next = prev.map(f => {
-        if (f.id !== familiaId) return f;
+        if (String(f.id) !== String(familiaId)) return f;
         return { ...f, categorias: [...(f.categorias || []), newCat] };
       });
       save('ersoft_arbol_categorias', next);
       return next;
     });
     addCategoria('productos', clean);
+    return newCat;
   };
 
-  const updateCategoriaNode = (familiaId, catId, nombre) => {
-    const clean = nombre.trim();
-    if (!clean) return;
-    setArbolCategorias(prev => {
+  const updateCategoriaNode = (familiaId, catId, nombre, extra = {}) => {
+    const clean = String(nombre || '').trim();
+    if (!clean) return null;
+
+    if (apiMode && getAuthToken() && isUuid(catId)) {
+      return (async () => {
+        const saved = await catalogoService.updateCategoria(catId, {
+          parent_id: familiaId,
+          nombre: clean,
+          ...extra,
+        });
+        await onCategoriasMutated();
+        return saved;
+      })();
+    }
+
+    setLocalArbolCategorias(prev => {
       const next = prev.map(f => {
-        if (f.id !== familiaId) return f;
+        if (String(f.id) !== String(familiaId)) return f;
         return {
           ...f,
-          categorias: (f.categorias || []).map(c => c.id === catId ? { ...c, nombre: clean } : c),
+          categorias: (f.categorias || []).map(c => String(c.id) === String(catId) ? { ...c, nombre: clean } : c),
         };
       });
       save('ersoft_arbol_categorias', next);
       return next;
     });
+    return null;
   };
 
   const deleteCategoriaNode = (familiaId, catId) => {
-    setArbolCategorias(prev => {
+    if (apiMode && getAuthToken() && isUuid(catId)) {
+      return (async () => {
+        const res = await catalogoService.deleteCategoria(catId);
+        await onCategoriasMutated();
+        return res;
+      })();
+    }
+
+    setLocalArbolCategorias(prev => {
       const next = prev.map(f => {
-        if (f.id !== familiaId) return f;
+        if (String(f.id) !== String(familiaId)) return f;
         return {
           ...f,
-          categorias: (f.categorias || []).filter(c => c.id !== catId),
+          categorias: (f.categorias || []).filter(c => String(c.id) !== String(catId)),
         };
       });
       save('ersoft_arbol_categorias', next);
       return next;
     });
+    return { ok: true };
   };
 
-  const addSubcategoriaNode = (familiaId, catId, nombre) => {
-    const clean = nombre.trim();
-    if (!clean) return;
+  const addSubcategoriaNode = (familiaId, catId, nombre, extra = {}) => {
+    const clean = String(nombre || '').trim();
+    if (!clean) return null;
+
+    if (apiMode && getAuthToken() && isUuid(catId)) {
+      return (async () => {
+        const created = await catalogoService.createCategoria({
+          nivel: 'SUBCATEGORIA',
+          parent_id: catId,
+          nombre: clean,
+          ...extra,
+        });
+        await onCategoriasMutated();
+        return created;
+      })();
+    }
+
     const newSub = {
       id: `sub-${Date.now()}`,
       nombre: clean,
     };
-    setArbolCategorias(prev => {
+    setLocalArbolCategorias(prev => {
       const next = prev.map(f => {
-        if (f.id !== familiaId) return f;
+        if (String(f.id) !== String(familiaId)) return f;
         return {
           ...f,
           categorias: (f.categorias || []).map(c => {
-            if (c.id !== catId) return c;
+            if (String(c.id) !== String(catId)) return c;
             return { ...c, subcategorias: [...(c.subcategorias || []), newSub] };
           }),
         };
@@ -1144,21 +1632,35 @@ export const InventarioProvider = ({ children }) => {
       save('ersoft_arbol_categorias', next);
       return next;
     });
+    return newSub;
   };
 
-  const updateSubcategoriaNode = (familiaId, catId, subId, nombre) => {
-    const clean = nombre.trim();
-    if (!clean) return;
-    setArbolCategorias(prev => {
+  const updateSubcategoriaNode = (familiaId, catId, subId, nombre, extra = {}) => {
+    const clean = String(nombre || '').trim();
+    if (!clean) return null;
+
+    if (apiMode && getAuthToken() && isUuid(subId)) {
+      return (async () => {
+        const saved = await catalogoService.updateCategoria(subId, {
+          parent_id: catId,
+          nombre: clean,
+          ...extra,
+        });
+        await onCategoriasMutated();
+        return saved;
+      })();
+    }
+
+    setLocalArbolCategorias(prev => {
       const next = prev.map(f => {
-        if (f.id !== familiaId) return f;
+        if (String(f.id) !== String(familiaId)) return f;
         return {
           ...f,
           categorias: (f.categorias || []).map(c => {
-            if (c.id !== catId) return c;
+            if (String(c.id) !== String(catId)) return c;
             return {
               ...c,
-              subcategorias: (c.subcategorias || []).map(s => s.id === subId ? { ...s, nombre: clean } : s),
+              subcategorias: (c.subcategorias || []).map(s => String(s.id) === String(subId) ? { ...s, nombre: clean } : s),
             };
           }),
         };
@@ -1166,19 +1668,28 @@ export const InventarioProvider = ({ children }) => {
       save('ersoft_arbol_categorias', next);
       return next;
     });
+    return null;
   };
 
   const deleteSubcategoriaNode = (familiaId, catId, subId) => {
-    setArbolCategorias(prev => {
+    if (apiMode && getAuthToken() && isUuid(subId)) {
+      return (async () => {
+        const res = await catalogoService.deleteCategoria(subId);
+        await onCategoriasMutated();
+        return res;
+      })();
+    }
+
+    setLocalArbolCategorias(prev => {
       const next = prev.map(f => {
-        if (f.id !== familiaId) return f;
+        if (String(f.id) !== String(familiaId)) return f;
         return {
           ...f,
           categorias: (f.categorias || []).map(c => {
-            if (c.id !== catId) return c;
+            if (String(c.id) !== String(catId)) return c;
             return {
               ...c,
-              subcategorias: (c.subcategorias || []).filter(s => s.id !== subId),
+              subcategorias: (c.subcategorias || []).filter(s => String(s.id) !== String(subId)),
             };
           }),
         };
@@ -1186,10 +1697,15 @@ export const InventarioProvider = ({ children }) => {
       save('ersoft_arbol_categorias', next);
       return next;
     });
+    return { ok: true };
   };
 
   // ── Bulk import ────────────────────────────────────────────────
   const bulkImport = (items) => {
+    if (apiMode && getAuthToken()) {
+      return onImportConfirmed();
+    }
+
     const ts = Date.now();
     const newProductos = items
       .filter(i => i.tipo === 'Producto')
@@ -1230,27 +1746,25 @@ export const InventarioProvider = ({ children }) => {
       });
 
     if (newProductos.length > 0) {
-      const updatedP = [...productos, ...newProductos];
-      setProductos(updatedP);
+      const updatedP = [...localProductos, ...newProductos];
+      setLocalProductos(updatedP);
       save('ersoft_productos', updatedP);
 
-      // Update lote product counts
       const loteCountMap = {};
       newProductos.forEach(p => {
         if (p.loteId) loteCountMap[p.loteId] = (loteCountMap[p.loteId] || 0) + 1;
       });
       if (Object.keys(loteCountMap).length > 0) {
-        const updatedLotes = lotes.map(l =>
+        const updatedLotes = localLotes.map(l =>
           loteCountMap[l.id] ? { ...l, totalProductos: (l.totalProductos || 0) + loteCountMap[l.id] } : l
         );
-        setLotes(updatedLotes);
+        setLocalLotes(updatedLotes);
         save('ersoft_lotes', updatedLotes);
       }
 
-      // Automatically create INVENTARIO_INICIAL entries in kardex ledger for products with stock > 0
       newProductos.forEach(np => {
-        const alm = almacenes.find(a => String(a.id) === String(np.almacenId));
-        const lt = lotes.find(l => String(l.id) === String(np.loteId));
+        const alm = localAlmacenes.find(a => String(a.id) === String(np.almacenId));
+        const lt = localLotes.find(l => String(l.id) === String(np.loteId));
         const almNombre = alm?.nombre || 'Almacén Central';
         const ltNombre = lt?.nombre || lt?.nombreLote || 'Lote Inicial';
 
@@ -1298,10 +1812,11 @@ export const InventarioProvider = ({ children }) => {
     }
 
     if (newServicios.length > 0) {
-      const updatedS = [...servicios, ...newServicios];
-      setServicios(updatedS);
+      const updatedS = [...localServicios, ...newServicios];
+      setLocalServicios(updatedS);
       save('ersoft_servicios', updatedS);
     }
+    return { ok: true };
   };
 
   // ── Kardex Historial (Saved Snapshots) ─────────────────────────
@@ -1322,13 +1837,26 @@ export const InventarioProvider = ({ children }) => {
     save('ersoft_kardex_historial', updated);
   };
 
-  const refreshData = () => {
-    setTranspasos(load('ersoft_transpasos', []));
-    setProductos(() => {
+  const refreshData = useCallback(() => {
+    if (apiMode && getAuthToken()) {
+      const tasks = [
+        categoriasQuery.refetch(),
+        almacenesQuery.refetch(),
+        lotesQuery.refetch(),
+        serviciosQuery.refetch(),
+      ];
+      if (canVerProductos) tasks.push(productosQuery.refetch());
+      if (canVerKardex) tasks.push(kardexQuery.refetch());
+      if (canVerTraspasos) tasks.push(traspasosQuery.refetch());
+      return Promise.all(tasks);
+    }
+
+    setLocalTranspasos(load('ersoft_transpasos', []));
+    setLocalProductos(() => {
       const data = load('ersoft_productos', DEFAULT_PRODUCTOS);
       return data.map(p => ({
         ...p,
-        costo: p.costo || 0,
+        costo: p.costo ?? 0,
         ventas_acumuladas: Number(p.ventas_acumuladas || 0),
         unidadMedida: p.unidadMedida || 'NIU',
         permite_decimales: Boolean(p.permite_decimales || ['KGM', 'MTR', 'LTR', 'Kilogramo'].includes(p.unidadMedida)),
@@ -1336,34 +1864,47 @@ export const InventarioProvider = ({ children }) => {
         variantes: Array.isArray(p.variantes) ? p.variantes : [],
       }));
     });
-    setServicios(() => {
+    setLocalServicios(() => {
       const data = load('ersoft_servicios', DEFAULT_SERVICIOS);
       return data.map(s => ({ ...s, sucursalId: s.sucursalId || '1', ventas_acumuladas: Number(s.ventas_acumuladas || 0) }));
     });
-    setLotes(() => {
+    setLocalLotes(() => {
       const data = load('ersoft_lotes', []);
       return data.map(l => ({ ...l, almacenId: l.almacenId || 101 }));
     });
-    setCategorias(() => load('ersoft_categorias', { productos: [], servicios: [] }));
-    setArbolCategorias(() => load('ersoft_arbol_categorias', DEFAULT_ARBOL_CATEGORIAS));
-    setAlmacenes(() => load('ersoft_almacenes', DEFAULT_ALMACENES));
+    setLocalCategorias(() => load('ersoft_categorias', { productos: [], servicios: [] }));
+    setLocalArbolCategorias(() => load('ersoft_arbol_categorias', DEFAULT_ARBOL_CATEGORIAS));
+    setLocalAlmacenes(() => load('ersoft_almacenes', DEFAULT_ALMACENES));
     setKardexHistorial(() => load('ersoft_kardex_historial', []));
-    setKardexMovimientos(() => load('ersoft_kardex_movimientos', DEFAULT_KARDEX_MOVIMIENTOS));
-  };
+    setLocalKardexMovimientos(() => load('ersoft_kardex_movimientos', DEFAULT_KARDEX_MOVIMIENTOS));
+    return Promise.resolve();
+  }, [
+    apiMode,
+    almacenesQuery,
+    canVerKardex,
+    canVerProductos,
+    canVerTraspasos,
+    categoriasQuery,
+    kardexQuery,
+    lotesQuery,
+    productosQuery,
+    serviciosQuery,
+    traspasosQuery,
+  ]);
 
   return (
     <InventarioContext.Provider value={{
       transpasos, operarTranspaso,
-      productos, addProducto, updateProducto, deleteProducto, isBarcodeInUse,
+      productos, addProducto, updateProducto, toggleProductoEstado, deleteProducto, isBarcodeInUse,
       bulkUpdateStock,
-      servicios, addServicio, updateServicio, deleteServicio,
-      lotes, loteActivo, createLote, cerrarLote, deleteLote, incrementLoteCount,
+      servicios, addServicio, updateServicio, toggleServicioEstado, deleteServicio,
+      lotes, loteActivo, createLote, updateLote, changeLoteEstado, cerrarLote, deleteLote, incrementLoteCount,
       categorias, addCategoria, removeCategoria,
       arbolCategorias, addFamilia, updateFamilia, deleteFamilia,
       addCategoriaNode, updateCategoriaNode, deleteCategoriaNode,
       addSubcategoriaNode, updateSubcategoriaNode, deleteSubcategoriaNode,
       bulkImport,
-      almacenes, addAlmacen, deleteAlmacen, refreshData,
+      almacenes, addAlmacen, updateAlmacen, toggleAlmacenEstado, deleteAlmacen, refreshData,
       kardexHistorial, addKardexReport, updateKardexReport, deleteKardexReport,
       kardexMovimientos, addKardexMovimiento, registrarAjusteManualKardex,
     }}>

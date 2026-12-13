@@ -227,3 +227,21 @@ SELECT pg_temp.verify_immutability_triggers() AS resultado_triggers_con_rollback
 --       tesoreria_delete_bloqueado=true, tesoreria_update_monto_bloqueado=true,
 --       tesoreria_conciliacion_permitida=true, rol_master_delete_bloqueado=true.
 --   Advisors MCP: security = 0 lints ([]), performance = 0 errores/warnings (solo INFO unused_index en tablas recién creadas).
+
+
+-- [2026-12-10 19:26] Propósito: Verificación de columna public.usuario.sexo y constraint ck_usuario_sexo (migración 202612101925_usuario_sexo.sql) | Autor: antigravity
+SELECT
+    c.column_name,
+    c.data_type,
+    c.is_nullable,
+    c.column_default,
+    pg_get_constraintdef(con.oid) AS check_constraint_def
+FROM information_schema.columns c
+LEFT JOIN pg_constraint con
+    ON con.conrelid = 'public.usuario'::regclass
+   AND con.conname = 'ck_usuario_sexo'
+WHERE c.table_schema = 'public'
+  AND c.table_name = 'usuario'
+  AND c.column_name = 'sexo';
+-- Resultado verificado: column_name='sexo', data_type='character varying', is_nullable='NO',
+-- column_default='Masculino'::character varying, check_constraint_def="CHECK ((sexo)::text = ANY (ARRAY['Masculino'::character varying, 'Femenino'::character varying]::text[]))".
