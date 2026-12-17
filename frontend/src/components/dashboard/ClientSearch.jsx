@@ -1,68 +1,85 @@
 import React, { useState } from 'react';
 import { FaSearch, FaPlus, FaChevronDown, FaChevronUp } from 'react-icons/fa';
-import { useTheme } from '../../context/ThemeContext';
+import { useDS } from '../../hooks/useDS';
+import { sanitizeDocNumber } from '../../utils/clientValidations';
 
-const ClientSearch = ({ onSearch, onAddClick }) => {
-  const { theme } = useTheme();
+const DOC_TYPES = [
+  { type: 'DNI', label: 'DNI', maxLength: 8 },
+  { type: 'CE', label: 'CE', maxLength: 12 },
+  { type: 'RUC', label: 'RUC', maxLength: 11 },
+  { type: 'PASAPORTE', label: 'Pasaporte', maxLength: 12 },
+];
+
+const sanitizeSearchDoc = (docType, rawValue) => {
+  if (docType === 'PASAPORTE') {
+    return String(rawValue || '')
+      .replace(/[^A-Za-z0-9]/g, '')
+      .toUpperCase()
+      .slice(0, 12);
+  }
+  if (docType === 'CE') {
+    return String(rawValue || '')
+      .replace(/[^A-Za-z0-9]/g, '')
+      .toUpperCase()
+      .slice(0, 12);
+  }
+  return sanitizeDocNumber(docType, rawValue);
+};
+
+const ClientSearch = ({ onSearch, onAddClick, canSearch = true, canAdd = true }) => {
+  const ds = useDS();
   const [docType, setDocType] = useState('DNI');
   const [docNumber, setDocNumber] = useState('');
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
 
-  const docTypes = [
-    { type: 'DNI', maxLength: 8 },
-    { type: 'CE',  maxLength: 9 },
-    { type: 'RUC', maxLength: 11 },
-  ];
-
-  const currentTypeConfig = docTypes.find(t => t.type === docType);
+  const currentTypeConfig = DOC_TYPES.find((t) => t.type === docType) || DOC_TYPES[0];
 
   const handleInputChange = (e) => {
-    const value = e.target.value.replace(/\D/g, ''); // only digits
-    if (value.length <= currentTypeConfig.maxLength) {
-      setDocNumber(value);
+    const cleaned = sanitizeSearchDoc(docType, e.target.value);
+    if (cleaned.length <= currentTypeConfig.maxLength) {
+      setDocNumber(cleaned);
     }
+  };
+
+  const triggerSearch = () => {
+    if (!canSearch) return;
+    onSearch?.(docType, docNumber.trim());
   };
 
   const handleKeyDown = (e) => {
     if (e.key === 'Enter') {
-      onSearch(docType, docNumber);
+      e.preventDefault();
+      triggerSearch();
     }
   };
-
-  const toggleDropdown = () => setIsDropdownOpen(!isDropdownOpen);
-
-  const textClass = theme === 'dark' ? 'text-white' : 'text-gray-900';
-  const bgInputClass = theme === 'dark' ? 'bg-gray-700 border-gray-600 focus:border-blue-500 text-white' : 'bg-white border-gray-300 focus:border-blue-500 text-gray-900';
-  const iconClass = theme === 'dark' ? 'text-white hover:bg-gray-700' : 'text-gray-500 hover:bg-gray-100';
 
   return (
     <div className="flex gap-2 w-full relative">
       <div className="relative">
         <button
-          onClick={toggleDropdown}
-          className={`flex items-center gap-2 px-4 py-2 border rounded-l-md h-full focus:outline-none focus:ring-2 focus:ring-blue-500 ${bgInputClass}`}
+          type="button"
+          disabled={!canSearch}
+          onClick={() => setIsDropdownOpen((prev) => !prev)}
+          className={`flex items-center gap-2 px-4 py-2 border rounded-l-md h-full focus:outline-none focus:ring-2 focus:ring-yellow-500 disabled:opacity-50 ${ds.inputCls}`}
         >
-          {docType}
+          {currentTypeConfig.label}
           {isDropdownOpen ? <FaChevronUp size={12} /> : <FaChevronDown size={12} />}
         </button>
-        
+
         {isDropdownOpen && (
-          <div className={`absolute top-full left-0 mt-1 w-24 border rounded-md shadow-lg z-10 
-            ${theme === 'dark' ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'}
-          `}>
-            {docTypes.map(t => (
+          <div className={`absolute top-full left-0 mt-1 w-32 border rounded-md shadow-lg z-20 ${ds.dropBg}`}>
+            {DOC_TYPES.map((t) => (
               <button
+                type="button"
                 key={t.type}
-                className={`w-full text-left px-4 py-2 hover:bg-blue-500 hover:text-white transition-colors
-                  ${theme === 'dark' ? 'text-gray-200' : 'text-gray-700'}
-                `}
+                className={`w-full text-left px-4 py-2 text-sm hover:bg-yellow-500 hover:text-black transition-colors ${ds.text}`}
                 onClick={() => {
                   setDocType(t.type);
                   setDocNumber('');
                   setIsDropdownOpen(false);
                 }}
               >
-                {t.type}
+                {t.label}
               </button>
             ))}
           </div>
@@ -70,26 +87,50 @@ const ClientSearch = ({ onSearch, onAddClick }) => {
       </div>
 
       <div className="relative flex-1 flex items-center">
-        <div className={`absolute left-3 ${theme === 'dark' ? 'text-gray-400' : 'text-gray-500'}`}>
+        <button
+          type="button"
+          onClick={triggerSearch}
+          disabled={!canSearch}
+          title="Buscar cliente"
+          className={`absolute left-3 cursor-pointer ${ds.muted} hover:text-yellow-500 transition-colors`}
+        >
           <FaSearch />
-        </div>
+        </button>
         <input
           type="text"
+          disabled={!canSearch}
           value={docNumber}
           onChange={handleInputChange}
           onKeyDown={handleKeyDown}
-          placeholder={`Digite aquí la documentación del cliente`}
-          className={`w-full pl-10 pr-4 py-2 border h-full focus:outline-none focus:ring-2 focus:ring-blue-500 ${bgInputClass} ${docType === 'RUC' ? 'rounded-r-md' : ''}`}
+          placeholder={
+            canSearch
+              ? `Digite aquí el ${currentTypeConfig.label} o nombre y presione Enter`
+              : 'Sin permiso para consultar el directorio de clientes'
+          }
+          className={`w-full pl-10 pr-4 py-2 border h-full focus:outline-none focus:ring-2 focus:ring-yellow-500 disabled:opacity-60 ${ds.inputCls}`}
         />
       </div>
 
       <button
-        onClick={() => onAddClick(docType, docNumber)}
-        className={`px-4 py-2 border rounded-r-md transition-colors flex items-center justify-center ${iconClass} ${theme === 'dark' ? 'border-gray-600' : 'border-gray-300'}`}
-        title="Agregar Cliente"
+        type="button"
+        disabled={!canSearch}
+        onClick={triggerSearch}
+        className="px-4 py-2 rounded-md bg-yellow-500 hover:bg-yellow-400 text-black font-bold text-xs uppercase tracking-wider transition-colors disabled:opacity-50 cursor-pointer"
+        title="Buscar en padrón"
       >
-        <FaPlus />
+        Buscar
       </button>
+
+      {canAdd && (
+        <button
+          type="button"
+          onClick={() => onAddClick?.(docType, docNumber)}
+          className={`px-4 py-2 border rounded-r-md transition-colors flex items-center justify-center cursor-pointer ${ds.inputCls} hover:border-yellow-500`}
+          title="Agregar Cliente"
+        >
+          <FaPlus />
+        </button>
+      )}
     </div>
   );
 };

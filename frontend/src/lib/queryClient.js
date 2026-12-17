@@ -11,6 +11,13 @@ export const CATALOGO_STALE_TIMES = {
   OPERATIVOS: 60 * 1000,          // 1 min: productos, servicios, kardex, traspasos
 };
 
+export const POS_STALE_TIMES = {
+  MAESTROS: 5 * 60 * 1000,        // 5 min: promociones
+  OPERATIVOS: 60 * 1000,          // 1 min: clientes, caja, ventas
+  CAJA_ACTIVA: 30 * 1000,         // 30 seg: sesión de caja activa por sede
+  cajaActiva: 30 * 1000,
+};
+
 export const iamKeys = {
   me: () => ['auth', 'me'],
 
@@ -49,6 +56,24 @@ export const logisticaKeys = {
   kardexList: (params = {}) => ['kardex', 'list', params],
   traspasosAll: () => ['traspasos'],
   traspasosList: (params = {}) => ['traspasos', 'list', params],
+};
+
+export const posKeys = {
+  clientesAll: () => ['clientes'],
+  clientesList: (params = {}) => ['clientes', 'list', params],
+  clienteDetail: (id) => ['clientes', 'detail', String(id ?? '')],
+
+  promocionesAll: () => ['promociones'],
+  promocionesList: (params = {}) => ['promociones', 'list', params],
+
+  cajaSesionesAll: () => ['caja-sesiones'],
+  cajaSesionesList: (params = {}) => ['caja-sesiones', 'list', params],
+  cajaActiva: (sucursalId) =>
+    sucursalId ? ['caja-activa', String(sucursalId)] : ['caja-activa'],
+
+  ventasAll: () => ['ventas'],
+  ventasList: (params = {}) => ['ventas', 'list', params],
+  ventaDetail: (id) => ['ventas', 'detail', String(id ?? '')],
 };
 
 export const queryClient = new QueryClient({

@@ -1,8 +1,20 @@
 /* eslint-disable react-refresh/only-export-components */
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { logAuditAction } from '../data/simulatedAudit';
 import { useAuth } from './AuthContext';
 import { usePermission } from '../hooks/usePermission';
+import {
+  useCuentasFinancierasCatalogoQuery,
+  useIamApiReady,
+} from '../hooks/useIamQueries';
+import {
+  useCajaActivaQuery,
+  useCajaSesionesQuery,
+  usePosInvalidation,
+  useVentasQuery,
+} from '../hooks/usePosQueries';
+import { isApiEnabled } from '../services/apiClient';
+import posService, { isUuid } from '../services/posService';
 import { isOpenCashSession, findCashSession, canUseCashSession } from '../utils/cashSession';
 import { todayLima } from '../utils/businessData';
 import {
@@ -358,70 +370,334 @@ export const FinanzasProvider = ({ children }) => {
     }).catch(error => { if (error.name !== 'AbortError') console.error('No se pudo reservar la sesión POS', error); });
     return () => { controller.abort(); release?.(); };
   }, [user?.id]);
-  const [ventas, setVentas] = useState(() => load('ersoft_comprobantes', []));
+  const apiMode = isApiEnabled();
+  const apiReady = useIamApiReady();
+  const { onCajaMutated, onVentaMutated, onVentaSolVinculado } = usePosInvalidation();
+
+  const canQueryCajaActiva = Boolean(
+    can('caja', 'VER') || can('ventas_pos', 'ACCESO'),
+  );
+  const canQueryCajaSesiones = Boolean(can('caja', 'VER'));
+  const canQueryVentas = Boolean(
+    can('tbf', 'VER') || can('ventas_pos', 'ACCESO'),
+  );
+
+  const [localVentas, setLocalVentas] = useState(() => load('ersoft_comprobantes', []));
   useEffect(() => {
-    const sync = () => setVentas(load('ersoft_comprobantes', []));
+    if (apiMode) return undefined;
+    const sync = () => setLocalVentas(load('ersoft_comprobantes', []));
     window.addEventListener('focus', sync);
     window.addEventListener('storage', sync);
-    return () => { window.removeEventListener('focus', sync); window.removeEventListener('storage', sync); };
-  }, []);
+    return () => {
+      window.removeEventListener('focus', sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, [apiMode]);
 
-  // ── 0. Seguridad de Terminal y Detección de Dispositivo / IP (R7) ──
-  const [realTerminal, setRealTerminal] = useState(() => getTerminalFingerprint());
-  const [cajaSesiones, setCajaSesiones] = useState(() => load('ersoft_caja_sesiones', []));
+  // ── 0. Seguridad de Terminal y Detección de Dispositivo / IP (RN-07) ──
+  const [realTerminal] = useState(() => getTerminalFingerprint());
+  const [localCajaSesiones, setLocalCajaSesiones] = useState(() =>
+    load('ersoft_caja_sesiones', []),
+  );
 
   useEffect(() => {
-    const syncCaja = () => setCajaSesiones(load('ersoft_caja_sesiones', []));
+    if (apiMode) return undefined;
+    const syncCaja = () => setLocalCajaSesiones(load('ersoft_caja_sesiones', []));
     window.addEventListener('focus', syncCaja);
     window.addEventListener('storage', syncCaja);
     return () => {
       window.removeEventListener('focus', syncCaja);
       window.removeEventListener('storage', syncCaja);
     };
-  }, []);
+  }, [apiMode]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    fetch('/api/session/device', { signal: controller.signal, credentials: 'same-origin' })
-      .then(response => { if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) throw new Error('Servicio de IP no configurado'); return response.json(); })
-      .then(data => { if (typeof data.ip === 'string') setRealTerminal(previous => ({ ...previous, ip_detectada: data.ip })); })
-      .catch(() => { /* La IP permanece desconocida si no hay servidor configurado. */ });
-    return () => controller.abort();
-  }, []);
-  const activeTerminal = realTerminal;
+  // Queries TanStack Query (activas solo cuando useIamApiReady() === true y rol autorizado)
+  const cajaActivaQuery = useCajaActivaQuery(effectiveSucursalId, {
+    enabled: canQueryCajaActiva,
+  });
+  const cajaSesionesContextQuery = useCajaSesionesQuery(
+    { limit: 100, offset: 0 },
+    { enabled: canQueryCajaSesiones },
+  );
+  const ventasContextQuery = useVentasQuery(
+    { limit: 100, offset: 0 },
+    { enabled: canQueryVentas },
+  );
+  const cuentasCatalogoQuery = useCuentasFinancierasCatalogoQuery();
 
-  const currentBranchId = String(effectiveSucursalId ?? '1');
-  const getActiveCajaByBranch = (branchId, u = user) => findCashSession(cajaSesiones, branchId, u?.id);
+  const cajaEstadoSede = apiMode ? (cajaActivaQuery.data || null) : null;
+
+  const cajaSesiones = useMemo(() => {
+    if (!apiMode) return localCajaSesiones;
+    const byId = new Map();
+    const openSede = Array.isArray(cajaEstadoSede?.sesiones_abiertas_sede)
+      ? cajaEstadoSede.sesiones_abiertas_sede
+      : [];
+    openSede.forEach((s) => {
+      if (s?.id) byId.set(String(s.id), s);
+    });
+    if (cajaEstadoSede?.sesion_activa?.id) {
+      byId.set(String(cajaEstadoSede.sesion_activa.id), cajaEstadoSede.sesion_activa);
+    }
+    const listItems = Array.isArray(cajaSesionesContextQuery.data?.items)
+      ? cajaSesionesContextQuery.data.items
+      : [];
+    listItems.forEach((s) => {
+      if (s?.id && !byId.has(String(s.id))) {
+        byId.set(String(s.id), s);
+      }
+    });
+    return Array.from(byId.values());
+  }, [apiMode, cajaEstadoSede, cajaSesionesContextQuery.data, localCajaSesiones]);
+
+  const ventas = useMemo(() => {
+    if (!apiMode) return localVentas;
+    return Array.isArray(ventasContextQuery.data?.items)
+      ? ventasContextQuery.data.items
+      : [];
+  }, [apiMode, localVentas, ventasContextQuery.data]);
+
+  const currentBranchId = String(
+    effectiveSucursalId ?? cajaEstadoSede?.sucursal_id ?? user?.sucursal_id ?? user?.sucursalId ?? '1',
+  );
+
+  const getActiveCajaByBranch = useCallback(
+    (branchId, u = user) => {
+      const targetBranch = String(branchId ?? currentBranchId);
+      if (apiMode && cajaEstadoSede?.sesion_activa) {
+        const active = cajaEstadoSede.sesion_activa;
+        const matchesUser =
+          !u?.id || String(active.usuario_id ?? active.usuarioId) === String(u.id);
+        const matchesBranch =
+          !branchId || String(active.sucursal_id ?? active.sucursalId) === targetBranch;
+        if (isOpenCashSession(active) && matchesUser && matchesBranch) {
+          return active;
+        }
+      }
+      return findCashSession(cajaSesiones, targetBranch, u?.id);
+    },
+    [apiMode, cajaEstadoSede, cajaSesiones, currentBranchId, user],
+  );
+
   const activeBranchCajaSesion = getActiveCajaByBranch(currentBranchId, user);
-  const isCajaBlockedForCurrentUser = (branchId, u = user) => {
-    const session = getActiveCajaByBranch(branchId, u);
-    if (!session) return { blocked: false, noSession: true };
-    return {
-      blocked: !ownsPOSLock || !canUseCashSession(session, u, activeTerminal, branchId),
-    };
-  };
-  const isTerminalBlocked = Boolean(activeBranchCajaSesion && isCajaBlockedForCurrentUser(currentBranchId, user).blocked);
-  const canOperatePOS = Boolean(can('ventas_caja', 'CREAR') && activeBranchCajaSesion && !isTerminalBlocked);
+
+  const activeTerminal = useMemo(
+    () => ({
+      ...realTerminal,
+      ip_detectada:
+        activeBranchCajaSesion?.ip_apertura
+        || activeBranchCajaSesion?.ip_detectada
+        || realTerminal.ip_detectada
+        || null,
+    }),
+    [activeBranchCajaSesion, realTerminal],
+  );
+
+  const hasPosSalePerm = Boolean(
+    can('ventas_pos', 'ACCESO')
+      && (can('ventas_pos', 'VENDER_CONTADO') || can('ventas_pos', 'VENDER_CREDITO')),
+  );
+
+  const isCajaBlockedForCurrentUser = useCallback(
+    (branchId, u = user) => {
+      const session = getActiveCajaByBranch(branchId, u);
+      if (!session) return { blocked: false, noSession: true };
+      const terminalMismatch = Boolean(
+        session.terminal_id
+          && activeTerminal?.terminal_id
+          && session.terminal_id !== activeTerminal.terminal_id,
+      );
+      const lockBlocked = typeof navigator !== 'undefined' && navigator.locks ? !ownsPOSLock : false;
+      const sessionBlockedState =
+        String(session.estado || '').toUpperCase() === 'BLOQUEADA';
+      return {
+        blocked:
+          sessionBlockedState
+          || lockBlocked
+          || terminalMismatch
+          || !canUseCashSession(session, u, activeTerminal, branchId),
+      };
+    },
+    [activeTerminal, getActiveCajaByBranch, ownsPOSLock, user],
+  );
+
+  const isTerminalBlocked = Boolean(
+    activeBranchCajaSesion && isCajaBlockedForCurrentUser(currentBranchId, user).blocked,
+  );
+  const canOperatePOS = Boolean(
+    hasPosSalePerm && activeBranchCajaSesion && !isTerminalBlocked,
+  );
+
   const assertCanOperatePOS = (branchId, u = user) => {
-    const session = findCashSession(load('ersoft_caja_sesiones', []), branchId, u?.id);
+    const sourceSessions = apiMode
+      ? cajaSesiones
+      : load('ersoft_caja_sesiones', []);
+    const session = apiMode
+      ? getActiveCajaByBranch(branchId, u) || findCashSession(sourceSessions, branchId, u?.id)
+      : findCashSession(sourceSessions, branchId, u?.id);
     if (!session) {
       throw new Error('Abre tu turno de caja antes de realizar una venta.');
     }
-    if (!can('ventas_caja', 'CREAR') || !ownsPOSLock || !canUseCashSession(session, u, activeTerminal, branchId)) {
-      throw new Error('Abre tu caja en esta terminal y cierra la otra pestaña operativa antes de vender.');
+    const lockOk = typeof navigator !== 'undefined' && navigator.locks ? ownsPOSLock : true;
+    if (
+      !hasPosSalePerm
+      || !lockOk
+      || !canUseCashSession(session, u, activeTerminal, branchId)
+    ) {
+      throw new Error(
+        'Abre tu caja en esta terminal y cierra la otra pestaña operativa antes de vender.',
+      );
     }
     return session;
   };
-  const syncCajaSessions = () => setCajaSesiones(load('ersoft_caja_sesiones', []));
 
-  // Desbloqueo forzado por MASTER
-  const desbloquearTerminalMaster = (sessionId, masterUser) => {
-    if (user?.rol !== 'MASTER' || !can('desbloquear_terminal_caja', 'EDITAR')) throw new Error('Solo MASTER puede desbloquear una terminal.');
+  const syncCajaSessions = useCallback(() => {
+    if (apiMode && apiReady) {
+      return Promise.all([
+        canQueryCajaActiva ? cajaActivaQuery.refetch() : Promise.resolve(),
+        canQueryCajaSesiones ? cajaSesionesContextQuery.refetch() : Promise.resolve(),
+      ]);
+    }
+    setLocalCajaSesiones(load('ersoft_caja_sesiones', []));
+    return Promise.resolve();
+  }, [
+    apiMode,
+    apiReady,
+    cajaActivaQuery,
+    cajaSesionesContextQuery,
+    canQueryCajaActiva,
+    canQueryCajaSesiones,
+  ]);
+
+  // ── Wrappers API de Caja y Ventas (Etapa 4B) ──
+  const abrirCajaSesionApi = useCallback(
+    async (input = {}) => {
+      const created = await posService.abrirCajaSesion(
+        {
+          ...input,
+          terminal_id: input.terminal_id || activeTerminal.terminal_id,
+        },
+        { terminalId: activeTerminal.terminal_id },
+      );
+      await onCajaMutated();
+      return created;
+    },
+    [activeTerminal.terminal_id, onCajaMutated],
+  );
+
+  const registrarMovimientoCajaApi = useCallback(
+    async (sesionId, input = {}) => {
+      const updated = await posService.registrarMovimientoCaja(
+        sesionId,
+        {
+          ...input,
+          terminal_id: input.terminal_id || activeTerminal.terminal_id,
+        },
+        { terminalId: activeTerminal.terminal_id },
+      );
+      await onCajaMutated();
+      return updated;
+    },
+    [activeTerminal.terminal_id, onCajaMutated],
+  );
+
+  const cerrarCajaSesionApi = useCallback(
+    async (sesionId, input = {}) => {
+      const closed = await posService.cerrarCajaSesion(
+        sesionId,
+        {
+          ...input,
+          terminal_id: input.terminal_id || activeTerminal.terminal_id,
+        },
+        { terminalId: activeTerminal.terminal_id },
+      );
+      await onCajaMutated();
+      return closed;
+    },
+    [activeTerminal.terminal_id, onCajaMutated],
+  );
+
+  const desbloquearCajaSesionApi = useCallback(
+    async (sesionId, input = {}) => {
+      const unlocked = await posService.desbloquearCajaSesion(
+        sesionId,
+        {
+          accion: input.accion || 'LIBERAR_TERMINAL',
+          motivo:
+            input.motivo
+            || 'Desbloqueo administrativo de terminal autorizado por rol MASTER',
+          terminal_id: activeTerminal.terminal_id,
+          nuevo_terminal_id:
+            input.nuevo_terminal_id || activeTerminal.terminal_id,
+        },
+        { terminalId: activeTerminal.terminal_id },
+      );
+      await onCajaMutated();
+      return unlocked;
+    },
+    [activeTerminal.terminal_id, onCajaMutated],
+  );
+
+  const emitirVentaApi = useCallback(
+    async (input = {}) => {
+      const created = await posService.createVenta(
+        {
+          ...input,
+          terminal_id: input.terminal_id || activeTerminal.terminal_id,
+        },
+        { terminalId: activeTerminal.terminal_id },
+      );
+      await onVentaMutated();
+      return created;
+    },
+    [activeTerminal.terminal_id, onVentaMutated],
+  );
+
+  const vincularSolVentaApi = useCallback(
+    async (ventaId, comprobanteExternoSunat) => {
+      const updated = await posService.vincularComprobanteSol(
+        ventaId,
+        comprobanteExternoSunat,
+        { terminalId: activeTerminal.terminal_id },
+      );
+      await onVentaSolVinculado();
+      return updated;
+    },
+    [activeTerminal.terminal_id, onVentaSolVinculado],
+  );
+
+  const anularVentaApi = useCallback(
+    async (ventaId, motivoAnulacion) => {
+      const updated = await posService.anularVenta(ventaId, motivoAnulacion, {
+        terminalId: activeTerminal.terminal_id,
+      });
+      await onVentaMutated();
+      return updated;
+    },
+    [activeTerminal.terminal_id, onVentaMutated],
+  );
+
+  // Desbloqueo forzado por MASTER (compatible con modo API y modo localStorage)
+  const desbloquearTerminalMaster = async (sessionId, masterUser, options = {}) => {
+    if (!can('caja', 'DESBLOQUEAR_TERMINAL')) {
+      throw new Error('Solo MASTER puede desbloquear una terminal.');
+    }
+
+    if (apiMode && isUuid(sessionId)) {
+      return desbloquearCajaSesionApi(sessionId, {
+        accion: options.accion || 'LIBERAR_TERMINAL',
+        motivo:
+          options.motivo
+          || `Desbloqueo autorizado por ${masterUser?.name || user?.name || 'MASTER'}`,
+        nuevo_terminal_id: activeTerminal.terminal_id,
+      });
+    }
+
     const rawSessions = load('ersoft_caja_sesiones', []);
     let prev = null;
     let updated = null;
 
-    const next = rawSessions.map(s => {
+    const next = rawSessions.map((s) => {
       if (s.id === sessionId && isOpenCashSession(s)) {
         prev = { ...s };
         updated = {
@@ -431,7 +707,7 @@ export const FinanzasProvider = ({ children }) => {
           navegador_so: activeTerminal.navegador_so,
           desbloqueado_por_master: true,
           desbloqueado_fecha: new Date().toISOString(),
-          desbloqueado_por: masterUser?.name || 'Alexander Lee (Master)'
+          desbloqueado_por: masterUser?.name || 'Alexander Lee (Master)',
         };
         return updated;
       }
@@ -439,7 +715,7 @@ export const FinanzasProvider = ({ children }) => {
     });
 
     save('ersoft_caja_sesiones', next);
-    setCajaSesiones(next);
+    setLocalCajaSesiones(next);
 
     logAuditAction({
       usuario: masterUser?.name || 'Alexander Lee (Master)',
@@ -449,7 +725,7 @@ export const FinanzasProvider = ({ children }) => {
       descripcion: `Desbloqueo forzado de terminal en sesión de caja ${sessionId || updated?.id} por MASTER. Terminal anterior: ${prev?.terminal_id || 'N/A'} -> Nueva terminal autorizada: ${activeTerminal.terminal_id}`,
       datosPrevios: { terminal_id: prev?.terminal_id, ip_detectada: prev?.ip_detectada },
       datosNuevos: { terminal_id: activeTerminal.terminal_id, ip_detectada: activeTerminal.ip_detectada },
-      ip: activeTerminal.ip_detectada
+      ip: activeTerminal.ip_detectada,
     });
 
     return updated;
@@ -513,12 +789,51 @@ export const FinanzasProvider = ({ children }) => {
     });
   };
 
-  /** Cuentas activas que pueden atender un documento de la sucursal (y moneda) indicadas. */
+  /** Cuentas activas que pueden atender un documento de la sucursal (y moneda) indicadas (Tesorería Etapa 5). */
   const getCuentasDisponibles = (sucursalId, moneda = 'PEN') => ledger.cuentas
     .filter((c) => c.moneda === moneda && Boolean(c.activa) && (
       cuentaAtiendeSucursal(c, sucursalId, isGlobalScope)
       || (c.es_corporativa && isCuentaVinculadaMetodoTesoreria(c.id, sucursalId))
     ));
+
+  /**
+   * Cuentas financieras con UUID reales desde `/api/v1/catalogos-base/cuentas-financieras`
+   * para operaciones de POS y consolidación de cierre de Caja en modo API (con fallback a ledger local).
+   */
+  const cuentasFinancierasPos = useMemo(() => {
+    if (
+      apiMode
+      && Array.isArray(cuentasCatalogoQuery.data)
+      && cuentasCatalogoQuery.data.length > 0
+    ) {
+      return cuentasCatalogoQuery.data.map((c) => ({
+        ...c,
+        id: String(c.id),
+        sucursal_id: c.sucursal_id ? String(c.sucursal_id) : null,
+        moneda: String(c.moneda || 'PEN').trim().toUpperCase(),
+        saldo_actual: Number(c.saldo_actual ?? 0),
+        es_corporativa: Boolean(c.es_corporativa),
+        activa: c.activa !== false,
+      }));
+    }
+    return ledger.cuentas;
+  }, [apiMode, cuentasCatalogoQuery.data, ledger.cuentas]);
+
+  const getCuentasDisponiblesPos = useCallback(
+    (sucursalId, moneda = 'PEN') => {
+      const targetMoneda = String(moneda || 'PEN').trim().toUpperCase();
+      return cuentasFinancierasPos.filter(
+        (c) =>
+          Boolean(c)
+          && c.activa !== false
+          && String(c.moneda || 'PEN').toUpperCase() === targetMoneda
+          && (Boolean(c.es_corporativa)
+            || !sucursalId
+            || String(c.sucursal_id) === String(sucursalId)),
+      );
+    },
+    [cuentasFinancierasPos],
+  );
 
   const crearCuentaFinanciera = (data) => {
     if (!can('cuentas_financieras', 'CREAR')) throw new Error('No tienes permiso para crear cuentas financieras.');
@@ -1278,7 +1593,7 @@ export const FinanzasProvider = ({ children }) => {
     }
     const next = [venta, ...saved];
     localStorage.setItem('ersoft_comprobantes', JSON.stringify(next));
-    setVentas(next);
+    setLocalVentas(next);
     logAuditAction({ usuario: venta.vendedor, sucursalId: venta.sucursalId, modulo: 'VENTAS', tipoAccion: 'CREAR',
       descripcion: `Emisión de ${venta.id} (${venta.condicion_pago})`, datosNuevos: venta });
     return true;
@@ -1334,20 +1649,35 @@ export const FinanzasProvider = ({ children }) => {
     };
   };
 
-  const refreshFinanzas = () => {
-    setVentas(load('ersoft_comprobantes', []));
+  const refreshFinanzas = async () => {
     setBalancesIniciales(load('ersoft_balances_iniciales', DEFAULT_BALANCES_INICIALES));
     setCuentasCobrarPagar(load('ersoft_cuentas_cobrar_pagar', DEFAULT_CUENTAS_COBRAR_PAGAR));
     setRendicionesGastos(load('ersoft_rendiciones_gastos', DEFAULT_RENDICIONES_GASTOS));
-    setCajaSesiones(load('ersoft_caja_sesiones', []));
     setLedger(loadLedger());
+
+    if (apiMode && apiReady) {
+      await Promise.all([
+        canQueryCajaActiva ? cajaActivaQuery.refetch() : Promise.resolve(),
+        canQueryCajaSesiones ? cajaSesionesContextQuery.refetch() : Promise.resolve(),
+        canQueryVentas ? ventasContextQuery.refetch() : Promise.resolve(),
+        cuentasCatalogoQuery.refetch(),
+      ]);
+      return;
+    }
+
+    setLocalVentas(load('ersoft_comprobantes', []));
+    setLocalCajaSesiones(load('ersoft_caja_sesiones', []));
   };
 
   return (
     <FinanzasContext.Provider
       value={{
-        ventas, registrarVenta,
-        // Seguridad de Terminal y Caja (R7)
+        ventas,
+        registrarVenta,
+        emitirVentaApi,
+        vincularSolVentaApi,
+        anularVentaApi,
+        // Seguridad de Terminal y Caja (RN-07)
         terminalInfo: activeTerminal,
         realTerminalInfo: realTerminal,
         canOperatePOS,
@@ -1358,7 +1688,12 @@ export const FinanzasProvider = ({ children }) => {
         assertCanOperatePOS,
         isTerminalBlocked,
         activeBranchCajaSesion,
+        cajaEstadoSede,
         cajaSesiones,
+        abrirCajaSesionApi,
+        registrarMovimientoCajaApi,
+        cerrarCajaSesionApi,
+        desbloquearCajaSesionApi,
         desbloquearTerminalMaster,
 
         // Balances Iniciales
@@ -1381,10 +1716,12 @@ export const FinanzasProvider = ({ children }) => {
         deleteRendicion,
         aprobarRechazarRendicion,
 
-        // Tesorería: cuentas financieras y Kardex de Tesorería
+        // Tesorería: cuentas financieras y Kardex de Tesorería (Etapa 5 + Catálogo real para POS/Caja)
         cuentasFinancieras: ledger.cuentas,
+        cuentasFinancierasPos,
         movimientosTesoreria: ledger.movimientos,
         getCuentasDisponibles,
+        getCuentasDisponiblesPos,
         crearCuentaFinanciera,
         actualizarCuentaFinanciera,
         eliminarCuentaFinanciera,

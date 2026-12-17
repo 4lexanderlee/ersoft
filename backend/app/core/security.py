@@ -644,6 +644,32 @@ def require_permission(modulo: str, accion: str) -> Callable[..., Any]:
     return _permission_dependency
 
 
+def require_any_permission(*permissions: tuple[str, str]) -> Callable[..., Any]:
+    """Fábrica RBAC OR: autoriza si el operador posee al menos uno de los permisos listados."""
+    if not permissions:
+        raise ValueError("require_any_permission exige al menos un par (modulo, accion).")
+
+    for modulo, accion in permissions:
+        if modulo not in PERMISSION_CATALOG or accion not in PERMISSION_CATALOG[modulo]:
+            raise ValueError(
+                f"Permiso '{modulo}.{accion}' no existe en PERMISSION_CATALOG (14 módulos)."
+            )
+
+    formatted = ", ".join(f"'{m}.{a}'" for m, a in permissions)
+
+    async def _any_permission_dependency(
+        user: AuthContext = Depends(get_current_user),
+    ) -> AuthContext:
+        if not any(user.has_permission(m, a) for m, a in permissions):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Permiso insuficiente: se requiere al menos uno de [{formatted}].",
+            )
+        return user
+
+    return _any_permission_dependency
+
+
 def resolve_branch_scope(
     user: AuthContext,
     requested_sucursal_id: UUID | None = None,

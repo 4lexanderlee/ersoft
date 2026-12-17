@@ -15,8 +15,25 @@ import PageHeader from '../components/ui/PageHeader';
 import RefreshButton from '../components/ui/RefreshButton';
 import { useCRM } from '../context/CRMContext';
 import { useFinanzas } from '../context/FinanzasContext';
+import {
+  useSeriesQuery,
+  useSucursalesQuery,
+  useTiposDocumentoQuery,
+} from '../hooks/useIamQueries';
 import { usePermission } from '../hooks/usePermission';
+import {
+  useCajaActivaQuery,
+  usePosInvalidation,
+  usePromocionesQuery,
+} from '../hooks/usePosQueries';
 import { useDS } from '../hooks/useDS';
+import { isApiEnabled } from '../services/apiClient';
+import posService, {
+  formatPosApiError,
+  isUuid,
+  resolveSerieComprobanteForSale,
+  resolveTipoDocumentoId,
+} from '../services/posService';
 import { todayLima, getBranches } from '../utils/businessData';
 import {
   resolveAccountForPaymentMethod,
@@ -47,6 +64,7 @@ import {
   nubefactDateToIso,
   addDaysIso,
   generateVentaAlCredito,
+  isValidPassportNumber,
   NUBEFACT_TIPO_COMPROBANTE,
   ADELANTO_METHOD_TO_KEY,
   POS_DRAFT_STORAGE_KEY,
@@ -60,14 +78,28 @@ import {
   validateDocNumber, validatePhone, validateEmail,
   validateName, sanitizeName, sanitizePhone, sanitizeDocNumber,
 } from '../utils/clientValidations';
-import { getVariantLabel, getProductAttributeDefs } from '../utils/variantUtils';
+import {
+  getVariantLabel,
+  getVariantAttributesMap,
+  getProductAttributeDefs,
+  findMatchingVariant,
+  buildVariantCartKey,
+  resolveVariantInventory,
+  resolveProductStockForContext,
+} from '../utils/variantUtils';
 
 
 /* ─────────────────────────────────────────────────────────────────
    HELPERS
 ───────────────────────────────────────────────────────────────── */
-const DOC_TYPES = ['DNI', 'CE', 'RUC', '-'];
-const DOC_TYPE_LABELS = { DNI: 'DNI', CE: 'CE', RUC: 'RUC', '-': 'Varios (-)' };
+const DOC_TYPES = ['DNI', 'CE', 'RUC', 'PASAPORTE', '-'];
+const DOC_TYPE_LABELS = {
+  DNI: 'DNI',
+  CE: 'CE',
+  RUC: 'RUC',
+  PASAPORTE: 'Pasaporte',
+  '-': 'Varios (-)',
+};
 const SALE_TYPES = ['Ticket', 'Boleta', 'Factura', 'Cotizar'];
 
 const loadPosDraft = () => {
@@ -104,52 +136,69 @@ const hydratePreloadCart = (rawPreloadCart = [], productos = [], servicios = [])
   (Array.isArray(rawPreloadCart) ? rawPreloadCart : []).reduce((rows, line) => {
     if (!line?.item) return rows;
     const type = line.item._type || (String(line.item.tipo || '').toUpperCase() === 'SERVICIO' ? 'Servicio' : 'Producto');
+    const lookupParentId = line.item.parentProductId ?? line.item.id;
     const source = (type === 'Servicio' ? servicios : productos).find(
-      (p) => String(p.id) === String(line.item.parentProductId ?? line.item.id)
+      (p) => String(p.id) === String(lookupParentId)
         && p.nombre === (line.item.nombreBase || line.item.nombre),
     );
-    const baseItem = { ...source, ...line.item, precio: line.item.precio, _type: type };
-    const isDec = allowsDecimals(baseItem);
+    const rawBase = { ...source, ...line.item, precio: line.item.precio, _type: type };
+    const isDec = allowsDecimals(rawBase);
     const qty = normalizeQty(line.qty, isDec);
     if (qty <= 0) return rows;
-    const key = baseItem.varianteId
-      ? `${type}-${baseItem.parentProductId || baseItem.id}-var-${baseItem.varianteId}`
-      : `${type}-${baseItem.id}`;
-    const exists = rows.some((row) => {
-      const rKey = row.item.varianteId
-        ? `${row.item._type}-${row.item.parentProductId || row.item.id}-var-${row.item.varianteId}`
-        : `${row.item._type}-${row.item.id}`;
-      return rKey === key;
-    });
+    const resolvedParentId = rawBase.parentProductId || source?.id || rawBase.id;
+    const key = rawBase.varianteId
+      ? buildVariantCartKey(resolvedParentId, rawBase.varianteId)
+      : `${type}-${rawBase.id}`;
+    const baseItem = rawBase.varianteId
+      ? { ...rawBase, id: key, parentProductId: resolvedParentId }
+      : rawBase;
+    const getRowKey = (row) => (
+      row.cartKey
+      || (row.item.varianteId
+        ? buildVariantCartKey(row.item.parentProductId || row.item.id, row.item.varianteId)
+        : `${row.item._type}-${row.item.id}`)
+    );
+    const exists = rows.some((row) => getRowKey(row) === key);
     if (exists) {
-      return rows.map((row) => {
-        const rKey = row.item.varianteId
-          ? `${row.item._type}-${row.item.parentProductId || row.item.id}-var-${row.item.varianteId}`
-          : `${row.item._type}-${row.item.id}`;
-        return rKey === key ? { ...row, qty: normalizeQty(row.qty + qty, isDec) } : row;
-      });
+      return rows.map((row) => (
+        getRowKey(row) === key ? { ...row, qty: normalizeQty(row.qty + qty, isDec) } : row
+      ));
     }
     return [...rows, { cartKey: key, item: baseItem, qty }];
   }, []);
 
-const computeCartPromotionsDiscount = (cart = [], sucursalId = '1', appliedCodes = []) => {
+const computeCartPromotionsDiscount = (
+  cart = [],
+  sucursalId = '1',
+  appliedCodes = [],
+  promosSource = null,
+) => {
   try {
-    const saved = localStorage.getItem('ersoft_promociones');
-    const promos = saved ? JSON.parse(saved) : [
-      { id: '1', nombre: 'PRUEBA DEF', tipo: 'coupon', valorTipo: '%', valor: 50, codigo: 'PRUEBA2', sucursales: 'global', estado: 'Activo', aplicaA: 'catalogo', vigenciaDesde: '2026-04-20', vigenciaHasta: '2026-07-27' },
-      { id: '2', nombre: 'PRUEBA 10', tipo: 'coupon', valorTipo: '%', valor: 40, codigo: 'INV2026', sucursales: 'global', estado: 'Activo', aplicaA: 'catalogo', vigenciaDesde: '2026-04-29', vigenciaHasta: '2026-08-30' },
-      { id: '3', nombre: '40% TODO', tipo: 'product', valorTipo: '%', valor: 40, sucursales: 'global', estado: 'Activo', aplicaA: 'catalogo', vigenciaDesde: '2026-04-20', vigenciaHasta: '2026-07-23' },
-      { id: '4', nombre: '30% TODO', tipo: 'product', valorTipo: '%', valor: 30, sucursales: 'global', estado: 'Activo', aplicaA: 'categoria', aplicaId: 'Bebidas', vigenciaDesde: '2026-04-20', vigenciaHasta: '2026-07-22' },
-      { id: '5', nombre: '3x2', tipo: 'qty', valorTipo: 'PEN', valor: 0, sucursales: 'global', estado: 'Activo', aplicaA: 'catalogo', qtyX: 3, qtyY: 2, qtyTipo: 'gratis', vigenciaDesde: '2026-04-18', vigenciaHasta: '2026-07-29' },
-      { id: '6', nombre: 'CLIENTES VIP', tipo: 'coupon', valorTipo: '%', valor: 15, codigo: 'VIP2026', sucursales: 'global', estado: 'Activo', aplicaA: 'catalogo', vigenciaDesde: '2026-04-20', vigenciaHasta: '2026-08-30' },
-    ];
+    let promos = promosSource;
+    if (!Array.isArray(promos)) {
+      if (isApiEnabled()) {
+        promos = [];
+      } else {
+        const saved = localStorage.getItem('ersoft_promociones');
+        promos = saved ? JSON.parse(saved) : [
+          { id: '1', nombre: 'PRUEBA DEF', tipo: 'coupon', valorTipo: '%', valor: 50, codigo: 'PRUEBA2', sucursales: 'global', estado: 'Activo', aplicaA: 'catalogo', vigenciaDesde: '2026-04-20', vigenciaHasta: '2026-07-27' },
+          { id: '2', nombre: 'PRUEBA 10', tipo: 'coupon', valorTipo: '%', valor: 40, codigo: 'INV2026', sucursales: 'global', estado: 'Activo', aplicaA: 'catalogo', vigenciaDesde: '2026-04-29', vigenciaHasta: '2026-08-30' },
+          { id: '3', nombre: '40% TODO', tipo: 'product', valorTipo: '%', valor: 40, sucursales: 'global', estado: 'Activo', aplicaA: 'catalogo', vigenciaDesde: '2026-04-20', vigenciaHasta: '2026-07-23' },
+          { id: '4', nombre: '30% TODO', tipo: 'product', valorTipo: '%', valor: 30, sucursales: 'global', estado: 'Activo', aplicaA: 'categoria', aplicaId: 'Bebidas', vigenciaDesde: '2026-04-20', vigenciaHasta: '2026-07-22' },
+          { id: '5', nombre: '3x2', tipo: 'qty', valorTipo: 'PEN', valor: 0, sucursales: 'global', estado: 'Activo', aplicaA: 'catalogo', qtyX: 3, qtyY: 2, qtyTipo: 'gratis', vigenciaDesde: '2026-04-18', vigenciaHasta: '2026-07-29' },
+          { id: '6', nombre: 'CLIENTES VIP', tipo: 'coupon', valorTipo: '%', valor: 15, codigo: 'VIP2026', sucursales: 'global', estado: 'Activo', aplicaA: 'catalogo', vigenciaDesde: '2026-04-20', vigenciaHasta: '2026-08-30' },
+        ];
+      }
+    }
 
     const d = new Date();
     const todayStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     const activePromos = promos.filter(p => {
-      if (p.estado !== 'Activo') return false;
+      if (p.estado !== 'Activo' && p.activa !== true) return false;
       const branchMatches = p.sucursales === 'global'
-        || (Array.isArray(p.sucursales) && p.sucursales.includes(sucursalId));
+        || !p.sucursal_id && p.sucursales === undefined
+        || (p.sucursal_id && String(p.sucursal_id) === String(sucursalId))
+        || (Array.isArray(p.sucursales) && p.sucursales.map(String).includes(String(sucursalId)));
       if (!branchMatches) return false;
       if (p.vigenciaDesde && todayStr < p.vigenciaDesde) return false;
       if (p.vigenciaHasta && todayStr > p.vigenciaHasta) return false;
@@ -163,15 +212,20 @@ const computeCartPromotionsDiscount = (cart = [], sucursalId = '1', appliedCodes
       const itemSubtotal = calcExactSubtotal(qty, item.precio);
       const matchingPromos = activePromos.filter(p => {
         if (p.tipo === 'product' || p.tipo === 'qty') return true;
-        if (p.tipo === 'coupon') return appliedCodes.includes(p.codigo.trim().toUpperCase());
+        if (p.tipo === 'coupon') return Boolean(p.codigo) && appliedCodes.includes(p.codigo.trim().toUpperCase());
         return false;
       }).filter(p => {
         if (p.aplicaA === 'catalogo') return true;
-        if (p.aplicaA === 'categoria') {
+        if (p.aplicaA === 'categoria' || p.aplicaA === 'familia') {
           const itemCats = Array.isArray(item.categorias) ? item.categorias : (item.categoria ? [item.categoria] : []);
-          return itemCats.includes(p.aplicaId);
+          const itemNodeIds = [item.familia_id, item.categoria_id, item.subcategoria_id].filter(Boolean).map(String);
+          return (
+            itemCats.includes(p.aplicaId)
+            || (p.aplicaNombre && itemCats.includes(p.aplicaNombre))
+            || itemNodeIds.includes(String(p.aplicaId))
+          );
         }
-        if (p.aplicaA === 'producto') {
+        if (p.aplicaA === 'producto' || p.aplicaA === 'servicio') {
           return String(item.parentProductId ?? item.id) === String(p.aplicaId);
         }
         return false;
@@ -184,7 +238,7 @@ const computeCartPromotionsDiscount = (cart = [], sucursalId = '1', appliedCodes
         if (promoToApply.tipo === 'qty') {
           const qX = parseInt(promoToApply.qtyX, 10) || 1;
           const qY = parseInt(promoToApply.qtyY, 10) || 0;
-          if (qty >= qX) {
+          if (qty >= qX && qX > qY) {
             const groups = Math.floor(qty / qX);
             const promoQty = groups * (qX - qY);
             if (promoToApply.qtyTipo === 'gratis') {
@@ -206,7 +260,7 @@ const computeCartPromotionsDiscount = (cart = [], sucursalId = '1', appliedCodes
     const subtotalAfterItems = subtotal - totalItemDiscounts;
     const orderPromos = activePromos.filter(p => {
       if (p.tipo === 'order') return true;
-      if (p.tipo === 'coupon') return p.aplicaA === 'pedido' && appliedCodes.includes(p.codigo.trim().toUpperCase());
+      if (p.tipo === 'coupon') return p.aplicaA === 'pedido' && Boolean(p.codigo) && appliedCodes.includes(p.codigo.trim().toUpperCase());
       return false;
     });
     const orderPromoToApply = orderPromos.find(p => subtotalAfterItems >= (parseFloat(p.minCompra) || 0));
@@ -233,78 +287,139 @@ const computeCartPromotionsDiscount = (cart = [], sucursalId = '1', appliedCodes
 /* ─────────────────────────────────────────────────────────────────
    MODAL SELECTOR RÁPIDO DE VARIANTES DINÁMICAS (Cualquier Atributo)
 ───────────────────────────────────────────────────────────────── */
-const VariantSelectorModal = ({ product, cart, onAddVariant, onClose }) => {
+const buildSelectedAttrsForVariant = (variant, defs) => {
+  const varMap = getVariantAttributesMap(variant);
+  if (!Array.isArray(defs) || defs.length === 0) return varMap;
+  const normalizedEntries = Object.entries(varMap).map(([k, val]) => [
+    String(k).trim().toLowerCase(),
+    val,
+  ]);
+  const result = {};
+  defs.forEach((attr) => {
+    const direct = varMap[attr.nombre];
+    if (direct !== undefined && direct !== null && String(direct).trim() !== '') {
+      result[attr.nombre] = direct;
+      return;
+    }
+    const targetKey = String(attr.nombre || '').trim().toLowerCase();
+    const matched = normalizedEntries.find(([k]) => k === targetKey);
+    result[attr.nombre] =
+      matched && matched[1] !== undefined && matched[1] !== null && String(matched[1]).trim() !== ''
+        ? matched[1]
+        : '';
+  });
+  return result;
+};
+
+const VariantSelectorModal = ({ product, cart, inventoryContext, onAddVariant, onClose }) => {
   const ds = useDS();
-  const variantes = Array.isArray(product?.variantes) ? product.variantes : [];
-  const attributeDefs = getProductAttributeDefs(product);
+  const activeVariantes = Array.isArray(product?.variantes)
+    ? product.variantes.filter((v) => v && v.activo !== false)
+    : [];
+  const attributeDefs = getProductAttributeDefs(product, { includeDefaultTemplate: false });
+
+  const getVarInventory = (v) => resolveVariantInventory(product, v, inventoryContext);
 
   const getCartQtyForVariant = (varId) => {
-    const key = `${product.id}::${varId}`;
-    const found = cart.find((c) => (c.cartKey || String(c.item.id)) === key);
-    return found ? Number(found.qty || 0) : 0;
+    if (!product) return 0;
+    const canonicalKey = buildVariantCartKey(product.id, varId);
+    return (Array.isArray(cart) ? cart : []).reduce((sum, c) => {
+      const lineKey = c.cartKey || String(c.item?.id ?? '');
+      const matches =
+        lineKey === canonicalKey
+        || (
+          c.item?.varianteId !== undefined
+          && c.item?.varianteId !== null
+          && String(c.item.parentProductId ?? '') === String(product.id)
+          && String(c.item.varianteId) === String(varId)
+        );
+      return matches ? sum + Number(c.qty || 0) : sum;
+    }, 0);
   };
 
-  const firstAvailable = variantes.find((v) => Number(v.stock || 0) - getCartQtyForVariant(v.id) > 0) || variantes[0] || null;
+  const isDec = allowsDecimals(product);
 
-  // Selected value per attribute dimension
-  const [selectedAttrs, setSelectedAttrs] = useState(() => {
-    const initial = {};
-    attributeDefs.forEach((attr) => {
-      const fromVar = firstAvailable?.atributos?.[attr.nombre] ||
-        (attr.nombre === 'Talla' ? firstAvailable?.talla : null) ||
-        (attr.nombre === 'Color' ? firstAvailable?.color : null);
-      initial[attr.nombre] = fromVar || attr.opciones[0] || '';
-    });
-    return initial;
+  const getAvailableForVariant = (variant) => {
+    if (!variant) return 0;
+    const inv = getVarInventory(variant);
+    const inCart = getCartQtyForVariant(variant.id);
+    return Math.max(
+      0,
+      isDec
+        ? Math.round((inv.stock - inCart) * 1000) / 1000
+        : Math.trunc(inv.stock - inCart),
+    );
+  };
+
+  const firstAvailable = activeVariantes.find(
+    (v) => getAvailableForVariant(v) > 0,
+  ) || activeVariantes[0] || null;
+
+  const [selectedAttrs, setSelectedAttrs] = useState(() => (
+    firstAvailable ? buildSelectedAttrsForVariant(firstAvailable, attributeDefs) : {}
+  ));
+  const [selectedVariantId, setSelectedVariantId] = useState(() => (
+    firstAvailable ? firstAvailable.id : null
+  ));
+  const [qtyInput, setQtyInput] = useState(() => {
+    const initAvail = getAvailableForVariant(firstAvailable);
+    if (initAvail <= 0) return '1';
+    return String(Math.min(1, initAvail));
   });
-
-  const [selectedVariantId, setSelectedVariantId] = useState(firstAvailable?.id || null);
-  const [qtyInput, setQtyInput] = useState('1');
 
   if (!product) return null;
 
-  const isDec = allowsDecimals(product);
-  const unitLabel = getUnitLabel(product);
+  const selectedVariant =
+    selectedVariantId !== null && selectedVariantId !== undefined
+      ? (activeVariantes.find((v) => String(v.id) === String(selectedVariantId)) || null)
+      : findMatchingVariant(activeVariantes, attributeDefs, selectedAttrs);
 
-  // Find matching variant based on explicit ID selection or matching current selected attributes
-  const selectedVariant = variantes.find((v) => {
-    if (selectedVariantId && v.id === selectedVariantId) return true;
-    return attributeDefs.every((attr) => {
-      const selectedVal = selectedAttrs[attr.nombre];
-      if (!selectedVal) return true;
-      if (v.atributos && v.atributos[attr.nombre] !== undefined) {
-        return String(v.atributos[attr.nombre]) === String(selectedVal);
-      }
-      if (attr.nombre === 'Talla' && v.talla) return String(v.talla) === String(selectedVal);
-      if (attr.nombre === 'Color' && v.color) return String(v.color) === String(selectedVal);
-      return true;
-    });
-  }) || variantes[0] || null;
-
+  const selectedInventory = selectedVariant
+    ? getVarInventory(selectedVariant)
+    : { stock: 0, almacenId: null, loteId: null };
   const inCartQty = selectedVariant ? getCartQtyForVariant(selectedVariant.id) : 0;
-  const physicalStock = selectedVariant ? Number(selectedVariant.stock || 0) : 0;
-  const availableToAdd = Math.max(0, isDec ? Math.round((physicalStock - inCartQty) * 1000) / 1000 : physicalStock - inCartQty);
+  const physicalStock = selectedInventory.stock;
+  const availableToAdd = Math.max(
+    0,
+    isDec
+      ? Math.round((physicalStock - inCartQty) * 1000) / 1000
+      : Math.trunc(physicalStock - inCartQty),
+  );
+
+  const unitLabel = getUnitLabel(product);
   const unitPrice = Number(selectedVariant?.precio ?? product.precio ?? 0);
   const parsedQty = normalizeQty(qtyInput, isDec);
-  const validQty = parsedQty > 0 && parsedQty <= availableToAdd;
+  const validQty = Boolean(selectedVariant) && parsedQty > 0 && parsedQty <= availableToAdd;
+
+  const syncQtyForTargetVariant = (nextVariant) => {
+    const nextAvail = getAvailableForVariant(nextVariant);
+    setQtyInput((prev) => {
+      if (nextAvail <= 0) return '1';
+      const currentParsed = normalizeQty(prev, isDec);
+      if (currentParsed <= 0 || currentParsed > nextAvail) {
+        return String(currentParsed > nextAvail ? nextAvail : Math.min(1, nextAvail));
+      }
+      return prev;
+    });
+  };
 
   const handleSelectOption = (attrName, optVal) => {
-    setSelectedAttrs(prev => ({ ...prev, [attrName]: optVal }));
+    const nextAttrs = { ...selectedAttrs, [attrName]: optVal };
+    setSelectedAttrs(nextAttrs);
     setSelectedVariantId(null);
+    const nextVar = findMatchingVariant(activeVariantes, attributeDefs, nextAttrs);
+    syncQtyForTargetVariant(nextVar);
   };
 
   const handleSelectVariantRow = (v) => {
     setSelectedVariantId(v.id);
-    if (v.atributos) {
-      setSelectedAttrs(v.atributos);
-    } else {
-      setSelectedAttrs({ Talla: v.talla, Color: v.color });
-    }
+    setSelectedAttrs(buildSelectedAttrsForVariant(v, attributeDefs));
+    syncQtyForTargetVariant(v);
   };
 
   const handleConfirm = () => {
     if (!selectedVariant || !validQty) return;
-    onAddVariant(product, selectedVariant, parsedQty);
+    onAddVariant(product, selectedVariant, parsedQty, selectedInventory);
     onClose();
   };
 
@@ -337,7 +452,9 @@ const VariantSelectorModal = ({ product, cart, onAddVariant, onClose }) => {
             </label>
             <div className="flex flex-wrap gap-2">
               {attr.opciones.map((opt) => {
-                const isSelected = String(selectedAttrs[attr.nombre]) === String(opt);
+                const isSelected =
+                  String(selectedAttrs[attr.nombre] ?? '').trim().toLowerCase()
+                  === String(opt ?? '').trim().toLowerCase();
                 return (
                   <button
                     key={opt}
@@ -359,54 +476,68 @@ const VariantSelectorModal = ({ product, cart, onAddVariant, onClose }) => {
 
         {/* Tabla de disponibilidad por variante */}
         <div className="space-y-1.5">
-          <span className={`text-xs font-bold uppercase tracking-wider ${ds.muted}`}>Disponibilidad de Combinaciones ({variantes.length})</span>
-          <div className={`rounded-xl border overflow-hidden max-h-48 overflow-y-auto ${ds.divider}`}>
-            <table className="w-full text-xs">
-              <thead className={`${ds.cardFlat} border-b ${ds.divider}`}>
-                <tr>
-                  <th className="py-2 px-3 text-left">Variante / Atributos</th>
-                  <th className="py-2 px-3 text-left">SKU / Cód.</th>
-                  <th className="py-2 px-3 text-right">Precio</th>
-                  <th className="py-2 px-3 text-right">Stock Disp.</th>
-                </tr>
-              </thead>
-              <tbody>
-                {variantes.map((v) => {
-                  const inCart = getCartQtyForVariant(v.id);
-                  const disp = Math.max(0, Number(v.stock || 0) - inCart);
-                  const isActive = selectedVariant?.id === v.id;
-                  return (
-                    <tr
-                      key={v.id}
-                      onClick={() => handleSelectVariantRow(v)}
-                      className={`border-t cursor-pointer transition-colors ${ds.divider} ${
-                        isActive ? 'bg-yellow-500/15 font-bold' : 'hover:bg-yellow-500/5'
-                      }`}
-                    >
-                      <td className="py-2 px-3">
-                        <Badge color={isActive ? 'yellow' : 'default'} size="sm">
-                          {getVariantLabel(v)}
-                        </Badge>
-                      </td>
-                      <td className={`py-2 px-3 font-mono text-[11px] ${ds.muted}`}>{v.sku || v.barcode || '—'}</td>
-                      <td className="py-2 px-3 text-right">S/. {Number(v.precio ?? product.precio ?? 0).toFixed(2)}</td>
-                      <td className="py-2 px-3 text-right">
-                        <Badge color={disp > 0 ? 'green' : 'red'} size="sm">
-                          {disp} {unitLabel}{inCart > 0 ? ` (${inCart} en carrito)` : ''}
-                        </Badge>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <span className={`text-xs font-bold uppercase tracking-wider ${ds.muted}`}>
+            Disponibilidad de Combinaciones ({activeVariantes.length})
+          </span>
+          {activeVariantes.length === 0 ? (
+            <div className={`rounded-xl border p-4 text-center text-xs ${ds.cardFlat} ${ds.muted}`}>
+              No hay variantes activas disponibles para este producto.
+            </div>
+          ) : (
+            <div className={`rounded-xl border overflow-hidden max-h-48 overflow-y-auto ${ds.divider}`}>
+              <table className="w-full text-xs">
+                <thead className={`${ds.cardFlat} border-b ${ds.divider}`}>
+                  <tr>
+                    <th className="py-2 px-3 text-left">Variante / Atributos</th>
+                    <th className="py-2 px-3 text-left">SKU / Cód.</th>
+                    <th className="py-2 px-3 text-right">Precio</th>
+                    <th className="py-2 px-3 text-right">Stock Disp.</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {activeVariantes.map((v) => {
+                    const varInv = getVarInventory(v);
+                    const inCart = getCartQtyForVariant(v.id);
+                    const disp = Math.max(
+                      0,
+                      isDec
+                        ? Math.round((varInv.stock - inCart) * 1000) / 1000
+                        : Math.trunc(varInv.stock - inCart),
+                    );
+                    const isActive = selectedVariant && String(selectedVariant.id) === String(v.id);
+                    return (
+                      <tr
+                        key={v.id}
+                        onClick={() => handleSelectVariantRow(v)}
+                        className={`border-t cursor-pointer transition-colors ${ds.divider} ${
+                          isActive ? 'bg-yellow-500/15 font-bold' : 'hover:bg-yellow-500/5'
+                        }`}
+                      >
+                        <td className="py-2 px-3">
+                          <Badge color={isActive ? 'yellow' : 'default'} size="sm">
+                            {getVariantLabel(v)}
+                          </Badge>
+                        </td>
+                        <td className={`py-2 px-3 font-mono text-[11px] ${ds.muted}`}>{v.sku || v.barcode || '—'}</td>
+                        <td className="py-2 px-3 text-right">S/. {Number(v.precio ?? product.precio ?? 0).toFixed(2)}</td>
+                        <td className="py-2 px-3 text-right">
+                          <Badge color={disp > 0 ? 'green' : 'red'} size="sm">
+                            {disp} {unitLabel}{inCart > 0 ? ` (${inCart} en carrito)` : ''}
+                          </Badge>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
 
         {/* Resumen de variante seleccionada + cantidad */}
         <div className={`rounded-xl border p-3 flex flex-wrap items-center justify-between gap-3 ${ds.cardFlat}`}>
           <div>
-            <p className="text-xs font-bold">
+            <p className={`text-xs font-bold ${!selectedVariant ? 'text-amber-500' : ''}`}>
               {selectedVariant
                 ? `Variante: ${getVariantLabel(selectedVariant)}`
                 : 'Combinación no disponible'}
@@ -424,6 +555,7 @@ const VariantSelectorModal = ({ product, cart, onAddVariant, onClose }) => {
               min={isDec ? '0.001' : '1'}
               max={availableToAdd}
               step={isDec ? '0.001' : '1'}
+              disabled={!selectedVariant || availableToAdd <= 0}
               value={qtyInput}
               onChange={(e) => setQtyInput(e.target.value)}
               className="w-24 text-center"
@@ -453,12 +585,27 @@ const VariantSelectorModal = ({ product, cart, onAddVariant, onClose }) => {
 /* ─────────────────────────────────────────────────────────────────
    STEP 1 – Product selection + cart
 ───────────────────────────────────────────────────────────────── */
-const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucursalId, onSucursalChange, crmPreloadInfo, appliedCodes = [] }) => {
+const StepProductos = ({
+  cart,
+  setCart,
+  onClearCart,
+  onNext,
+  theme,
+  pageBg,
+  sucursalId,
+  onSucursalChange,
+  crmPreloadInfo,
+  appliedCodes = [],
+  branchesList = null,
+  promosSource = null,
+  onManualRefreshPos = null,
+}) => {
   const ds = useDS();
   const { isGlobalScope } = usePermission();
   const { empresa } = useEmpresa();
   const navigate = useNavigate();
   const { productos, servicios, categorias, arbolCategorias = [], lotes, almacenes, refreshData } = useInventario();
+  const [syncBanner, setSyncBanner] = useState(null);
 
   const [typeFilter, setTypeFilter] = useState('Todos');
   const [searchText, setSearchText] = useState('');
@@ -495,17 +642,30 @@ const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucu
   }, []);
 
   const userSucursalId = String(sucursalId);
-  const allowedAlmacenes = (almacenes || []).filter(w => String(w.sucursalId) === userSucursalId);
+  const allowedAlmacenes = (almacenes || []).filter(
+    w => String(w.sucursalId ?? w.sucursal_id) === userSucursalId,
+  );
+  const allowedAlmacenIds = new Set(allowedAlmacenes.map(w => String(w.id)));
+  const inventoryContext = {
+    sucursalId: userSucursalId,
+    allowedAlmacenIds,
+    almacenFilter,
+    loteFilter,
+    defaultAlmacenId: allowedAlmacenes[0]?.id ?? null,
+  };
 
-  const allowedLotes = lotes.filter(l => {
-    const almacenOfLote = almacenes.find(w => Number(w.id) === Number(l.almacenId));
+  const allowedLotes = (lotes || []).filter(l => {
+    const lotAlmId = String(l.almacenId ?? l.almacen_id ?? '');
+    const almacenOfLote = (almacenes || []).find(w => String(w.id) === lotAlmId);
     if (!almacenOfLote) return false;
-    const matchesBranch = String(almacenOfLote.sucursalId) === userSucursalId;
-    const matchesAlmacen = !almacenFilter || Number(l.almacenId) === Number(almacenFilter);
+    const matchesBranch = String(almacenOfLote.sucursalId ?? almacenOfLote.sucursal_id) === userSucursalId;
+    const matchesAlmacen = !almacenFilter || lotAlmId === String(almacenFilter);
     return matchesBranch && matchesAlmacen;
   });
 
-  const visibleServicios = servicios.filter(s => String(s.sucursalId) === String(userSucursalId));
+  const visibleServicios = (servicios || []).filter(
+    s => !s.sucursalId || String(s.sucursalId) === userSucursalId,
+  );
 
   const allItems = [
     ...productos.map(p => ({ ...p, _type: 'Producto' })),
@@ -534,8 +694,10 @@ const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucu
       || (typeFilter === 'Servicios' && item._type === 'Servicio');
 
     const matchVariantSearch = Array.isArray(item.variantes) && item.variantes.some(
-      v => (v.barcode && String(v.barcode).toLowerCase().includes(q))
+      v => v && v.activo !== false && (
+        (v.barcode && String(v.barcode).toLowerCase().includes(q))
         || (v.sku && String(v.sku).toLowerCase().includes(q))
+      )
     );
     const matchSearch = !qRaw
       || (item.nombre && item.nombre.toLowerCase().includes(q))
@@ -546,16 +708,42 @@ const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucu
     const itemCats = Array.isArray(item.categorias) ? item.categorias : (item.categoria ? [item.categoria] : []);
     const matchFamilia = !familiaFilter || item.familia === familiaFilter || itemCats.includes(familiaFilter);
     const matchCat = !catFilter || item.categoria === catFilter || itemCats.includes(catFilter);
-    const matchLote = !loteFilter || (item._type === 'Producto' && Number(item.loteId) === Number(loteFilter));
+
+    const itemExistencias = Array.isArray(item.existencias) ? item.existencias : [];
+    const matchLote = !loteFilter || (
+      item._type === 'Producto'
+      && (
+        String(item.loteId ?? '') === String(loteFilter)
+        || itemExistencias.some(e => String(e.lote_id ?? '') === String(loteFilter))
+      )
+    );
 
     let matchAlmacen = true;
     if (item._type === 'Producto') {
-      const lote = lotes.find(l => Number(l.id) === Number(item.loteId));
-      if (!lote) {
-        matchAlmacen = false;
+      if (itemExistencias.length > 0) {
+        matchAlmacen = itemExistencias.some(e => {
+          const almId = String(e.almacen_id ?? '');
+          const inBranchAlm = allowedAlmacenIds.has(almId) || String(e.sucursal_id ?? '') === userSucursalId;
+          return inBranchAlm && (!almacenFilter || almId === String(almacenFilter));
+        });
+      } else if (item.almacenId) {
+        const almId = String(item.almacenId);
+        matchAlmacen = allowedAlmacenIds.has(almId) && (!almacenFilter || almId === String(almacenFilter));
+      } else if (item.loteId) {
+        const lote = (lotes || []).find(l => String(l.id) === String(item.loteId));
+        if (!lote) {
+          matchAlmacen = false;
+        } else {
+          const lotAlmId = String(lote.almacenId ?? lote.almacen_id ?? '');
+          matchAlmacen = allowedAlmacenIds.has(lotAlmId) && (!almacenFilter || lotAlmId === String(almacenFilter));
+        }
+      } else if (item.sucursal_id || item.sucursalId) {
+        matchAlmacen = String(item.sucursal_id ?? item.sucursalId) === userSucursalId && !almacenFilter;
+      } else if (isApiEnabled()) {
+        // Producto recién creado en catálogo global de empresa sin movimiento inicial aún
+        matchAlmacen = !almacenFilter;
       } else {
-        const isAllowed = allowedAlmacenes.some(w => Number(w.id) === Number(lote.almacenId));
-        matchAlmacen = isAllowed && (!almacenFilter || Number(lote.almacenId) === Number(almacenFilter));
+        matchAlmacen = false;
       }
     }
 
@@ -585,7 +773,7 @@ const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucu
 
   const cartCount = cart.reduce((s, i) => s + (allowsDecimals(i.item) ? 1 : Number(i.qty || 0)), 0);
   const igvRate = Number(empresa?.igv) || 18;
-  const { amt: liveDiscountAmt } = computeCartPromotionsDiscount(cart, sucursalId, appliedCodes);
+  const { amt: liveDiscountAmt } = computeCartPromotionsDiscount(cart, sucursalId, appliedCodes, promosSource);
   const cartBreakdown = calcCartTotals(cart, liveDiscountAmt, igvRate);
 
   const getQty = (key) => cart.find(c => getLineKey(c) === String(key))?.qty || 0;
@@ -595,6 +783,9 @@ const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucu
 
   const getMaxQty = (item) => {
     if (item._type !== 'Producto') return 999;
+    if (!item.varianteId && Array.isArray(item.existencias) && item.existencias.length > 0) {
+      return resolveProductStockForContext(item, inventoryContext);
+    }
     return Number(item.stock ?? 999);
   };
 
@@ -613,10 +804,12 @@ const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucu
     });
   };
 
-  const handleAddVariantToCart = (parentProduct, variant, addQty) => {
-    const key = `${parentProduct.id}::${variant.id}`;
+  const handleAddVariantToCart = (parentProduct, variant, addQty, resolvedInv = null) => {
+    if (!parentProduct || !variant || variant.activo === false) return;
+    const key = buildVariantCartKey(parentProduct.id, variant.id);
     const isDec = allowsDecimals(parentProduct);
-    const maxVarStock = Number(variant.stock || 0);
+    const varInv = resolvedInv || resolveVariantInventory(parentProduct, variant, inventoryContext);
+    const maxVarStock = Number(varInv.stock || 0);
     const currentInCart = getQty(key);
     const nextQty = Math.min(
       maxVarStock,
@@ -624,22 +817,29 @@ const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucu
     );
     if (nextQty <= 0) return;
 
+    const varAttrs = getVariantAttributesMap(variant);
     const varLabel = getVariantLabel(variant);
+    const resolvedAlmacenId = varInv.almacenId ?? parentProduct.almacenId ?? allowedAlmacenes[0]?.id ?? null;
+    const resolvedLoteId = varInv.loteId ?? parentProduct.loteId ?? null;
     const variantCartItem = {
       ...parentProduct,
       id: key,
       parentProductId: parentProduct.id,
       varianteId: variant.id,
-      varianteTalla: variant.talla || null,
-      varianteColor: variant.color || null,
+      varianteTalla: variant.talla || varAttrs.Talla || null,
+      varianteColor: variant.color || varAttrs.Color || null,
+      varianteAtributos: varAttrs,
       varianteDesc: varLabel,
       varianteSku: variant.sku || variant.barcode || parentProduct.codigoBarras,
       nombre: `${parentProduct.nombre} (${varLabel})`,
       nombreBase: parentProduct.nombre,
       precio: Number(variant.precio ?? parentProduct.precio ?? 0),
-      costo: Number(variant.costo ?? parentProduct.costo ?? 0),
+      costo: variant.costo ?? parentProduct.costo ?? null,
       stock: maxVarStock,
-      loteId: variant.loteId ?? parentProduct.loteId,
+      almacenId: resolvedAlmacenId,
+      almacen_id: resolvedAlmacenId,
+      loteId: resolvedLoteId,
+      lote_id: resolvedLoteId,
       _type: 'Producto',
       variantes: [], // Cart line represents a specific resolved child variant
     };
@@ -701,6 +901,21 @@ const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucu
   const cardBg = theme === 'dark' ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200';
   const dropBg = theme === 'dark' ? 'bg-gray-800 border-gray-700 text-white' : 'bg-white border-gray-200 text-gray-800';
 
+  const effectiveBranches = Array.isArray(branchesList) && branchesList.length > 0
+    ? branchesList
+    : getBranches();
+
+  const handleRefreshCatalog = async () => {
+    await Promise.all([
+      Promise.resolve(refreshData?.()),
+      Promise.resolve(onManualRefreshPos?.()),
+    ]);
+    if (isApiEnabled()) {
+      setSyncBanner('Catálogo POS, promociones y caja sincronizados.');
+      setTimeout(() => setSyncBanner(null), 3000);
+    }
+  };
+
   return (
     <div className={`flex flex-col flex-1 min-h-0 -m-6 ${pageBg}`}>
       <PageHeader
@@ -719,14 +934,21 @@ const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucu
               disabled={!isGlobalScope || cart.length > 0}
               onChange={e => { onSucursalChange(e.target.value); setCurrentPage(1); }}
             >
-              {getBranches().filter(b => isGlobalScope || String(b.id) === String(sucursalId)).map(b => (
+              {effectiveBranches.filter(b => isGlobalScope || String(b.id) === String(sucursalId)).map(b => (
                 <option key={b.id} value={b.id}>{b.nombre || b.nombreComercial}</option>
               ))}
             </Input>
-            <RefreshButton onRefresh={refreshData} />
+            <RefreshButton onRefresh={handleRefreshCatalog} />
           </>
         }
       />
+
+      {syncBanner && (
+        <div className="mx-6 mt-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2 flex items-center justify-between text-xs font-semibold text-emerald-400">
+          <span>✓ {syncBanner}</span>
+          <Badge color="green" size="sm">TanStack Query</Badge>
+        </div>
+      )}
 
       {/* Main */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
@@ -857,7 +1079,7 @@ const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucu
                   onClick={() => setShowAlmacenMenu(!showAlmacenMenu)}
                   className={`flex items-center gap-2 px-3.5 py-2 border rounded-full text-xs font-semibold ${inputCls} hover:border-yellow-500 transition-colors`}
                 >
-                  {almacenFilter ? (allowedAlmacenes.find(w => w.id === Number(almacenFilter))?.nombre || 'Almacén') : 'Todos los Almacenes'} {showAlmacenMenu ? <FaChevronUp size={10} /> : <FaChevronDown size={10} />}
+                  {almacenFilter ? (allowedAlmacenes.find(w => String(w.id) === String(almacenFilter))?.nombre || 'Almacén') : 'Todos los Almacenes'} {showAlmacenMenu ? <FaChevronUp size={10} /> : <FaChevronDown size={10} />}
                 </button>
                 {showAlmacenMenu && (
                   <div className={`absolute top-full left-0 mt-1 w-48 rounded-2xl border shadow-xl z-30 py-2 ${dropBg}`}>
@@ -872,8 +1094,8 @@ const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucu
                       <button
                         key={w.id}
                         type="button"
-                        onClick={() => { setAlmacenFilter(w.id); setLoteFilter(''); setCurrentPage(1); setShowAlmacenMenu(false); }}
-                        className={`w-full text-left px-4 py-1.5 text-sm hover:bg-yellow-500/10 ${almacenFilter === w.id ? 'font-bold text-yellow-500' : ''}`}
+                        onClick={() => { setAlmacenFilter(String(w.id)); setLoteFilter(''); setCurrentPage(1); setShowAlmacenMenu(false); }}
+                        className={`w-full text-left px-4 py-1.5 text-sm hover:bg-yellow-500/10 ${String(almacenFilter) === String(w.id) ? 'font-bold text-yellow-500' : ''}`}
                       >
                         {w.nombre}
                       </button>
@@ -891,7 +1113,7 @@ const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucu
                   onClick={() => setShowLoteMenu(!showLoteMenu)}
                   className={`flex items-center gap-2 px-3.5 py-2 border rounded-full text-xs font-semibold ${inputCls} hover:border-yellow-500 transition-colors`}
                 >
-                  {loteFilter ? (allowedLotes.find(l => l.id === Number(loteFilter))?.nombre || 'Lote') : 'Todos los Lotes'} {showLoteMenu ? <FaChevronUp size={10} /> : <FaChevronDown size={10} />}
+                  {loteFilter ? (allowedLotes.find(l => String(l.id) === String(loteFilter))?.nombre || 'Lote') : 'Todos los Lotes'} {showLoteMenu ? <FaChevronUp size={10} /> : <FaChevronDown size={10} />}
                 </button>
                 {showLoteMenu && (
                   <div className={`absolute top-full left-0 mt-1 w-44 rounded-2xl border shadow-xl z-30 py-2 ${dropBg}`}>
@@ -906,8 +1128,8 @@ const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucu
                       <button
                         key={l.id}
                         type="button"
-                        onClick={() => { setLoteFilter(l.id); setCurrentPage(1); setShowLoteMenu(false); }}
-                        className={`w-full text-left px-4 py-1.5 text-sm hover:bg-yellow-500/10 ${loteFilter === l.id ? 'font-bold text-yellow-500' : ''}`}
+                        onClick={() => { setLoteFilter(String(l.id)); setCurrentPage(1); setShowLoteMenu(false); }}
+                        className={`w-full text-left px-4 py-1.5 text-sm hover:bg-yellow-500/10 ${String(loteFilter) === String(l.id) ? 'font-bold text-yellow-500' : ''}`}
                       >
                         {l.nombre}
                       </button>
@@ -940,10 +1162,16 @@ const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucu
                 <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
                   {displayedItems.map(item => {
                     const isVarProduct = hasProductVariants(item);
+                    const activeVariantesCount = isVarProduct
+                      ? item.variantes.filter((v) => v && v.activo !== false).length
+                      : 0;
                     const isDecItem = allowsDecimals(item);
                     const unitLbl = getUnitLabel(item);
                     const qty = isVarProduct ? getParentCartQty(item.id) : getQty(item.id);
-                    const maxQty = getMaxQty(item);
+                    const displayStock = item._type === 'Producto'
+                      ? resolveProductStockForContext(item, inventoryContext)
+                      : 0;
+                    const maxQty = item._type === 'Producto' ? displayStock : 999;
                     const isInCart = qty > 0;
 
                     return (
@@ -956,7 +1184,7 @@ const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucu
                           <div className="flex items-center justify-end gap-1 flex-wrap">
                             {isVarProduct && (
                               <Badge color="indigo" size="sm">
-                                {item.variantes.length} var.
+                                {activeVariantesCount} var.
                               </Badge>
                             )}
                             {item._type === 'Producto' && isDecItem && (
@@ -989,7 +1217,7 @@ const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucu
                           }`}
                           title={
                             isVarProduct
-                              ? 'Haz clic para elegir Talla y Color'
+                              ? 'Haz clic para elegir variante'
                               : isDecItem
                                 ? `Haz clic para agregar o ingresa cantidad en ${unitLbl}`
                                 : 'Haz clic para agregar rápido 1 unidad'
@@ -1007,10 +1235,10 @@ const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucu
 
                         {/* Stock */}
                         {item._type === 'Producto' && (
-                          <p className={`text-xs text-center ${(item.stock ?? 0) <= 0 ? 'text-red-400' : (theme === 'dark' ? 'text-gray-400' : 'text-gray-500')}`}>
+                          <p className={`text-xs text-center ${displayStock <= 0 ? 'text-red-400' : (theme === 'dark' ? 'text-gray-400' : 'text-gray-500')}`}>
                             {isDecItem
-                              ? `Stock: ${parseFloat(item.stock ?? 0).toFixed(3)} ${unitLbl} disp.`
-                              : `Stock: ${item.stock ?? 0} ${unitLbl}`}
+                              ? `Stock: ${parseFloat(displayStock).toFixed(3)} ${unitLbl} disp.`
+                              : `Stock: ${displayStock} ${unitLbl}`}
                           </p>
                         )}
 
@@ -1025,7 +1253,7 @@ const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucu
                               leftIcon={<FaLayerGroup size={11} />}
                               onClick={() => setVariantModalProduct(item)}
                             >
-                              {isInCart ? `Elegir Talla/Color (${qty} en carrito)` : 'Elegir Talla y Color'}
+                              {isInCart ? `Elegir variante (${qty} en carrito)` : 'Elegir variante'}
                             </Btn>
                           </div>
                         ) : isDecItem ? (
@@ -1309,11 +1537,13 @@ const StepProductos = ({ cart, setCart, onClearCart, onNext, theme, pageBg, sucu
         </aside>
       </div>
 
-      {/* Modal Selector Rápido de Variantes (Talla / Color) */}
+      {/* Modal Selector Rápido de Variantes Dinámicas */}
       {variantModalProduct && (
         <VariantSelectorModal
+          key={variantModalProduct.id}
           product={variantModalProduct}
           cart={cart}
+          inventoryContext={inventoryContext}
           onAddVariant={handleAddVariantToCart}
           onClose={() => setVariantModalProduct(null)}
         />
@@ -1342,18 +1572,32 @@ const StepCliente = ({
   lastQuoteSignature = null,
   lastQuoteInfo = null,
   onQuoteRegistered = null,
+  promosSource = null,
 }) => {
   const ds = useDS();
   const { can } = usePermission();
   const { oportunidades, addOportunidad, addSeguimiento } = useCRM();
   const { empresa, metodosPago } = useEmpresa();
-  const { cuentasFinancieras } = useFinanzas();
+  const { cuentasFinancieras, cuentasFinancierasPos } = useFinanzas();
   const navigate = useNavigate();
   const location = useLocation();
   const { user } = useAuth();
+  const apiMode = isApiEnabled();
+  const tiposDocQuery = useTiposDocumentoQuery();
+  const { onClientesMutated } = usePosInvalidation();
+
+  const canVenderContado = can('ventas_pos', 'VENDER_CONTADO');
+  const canVenderCredito = can('ventas_pos', 'VENDER_CREDITO');
+  const canAplicarDescuento = can('ventas_pos', 'APLICAR_DESCUENTO');
+  const canCotizarCrm = can('ventas_pos', 'COTIZAR_A_CRM');
+  const canVerClientes = can('crm_clientes', 'VER_CLIENTES');
+  const canCrearEditarCliente = can('crm_clientes', 'CREAR_EDITAR_CLIENTE');
 
   const posAdelantoMetodos = getActivePosPaymentMethods(metodosPago);
-  const availableAdelantoAccounts = getAvailablePosAccounts(cuentasFinancieras, sucursalId);
+  const availableAdelantoAccounts = getAvailablePosAccounts(
+    apiMode ? (cuentasFinancierasPos || cuentasFinancieras) : cuentasFinancieras,
+    sucursalId,
+  );
 
   const resolveDefaultAdelantoAccountId = (metodoObj) => {
     if (!metodoObj || metodoObj.es_efectivo || metodoObj.modo_enrutamiento === 'CAJA_TURNO_ACTIVA') {
@@ -1481,7 +1725,12 @@ const StepCliente = ({
   const [addClientMsg, setAddClientMsg] = useState('');
 
   const igvRate = Number(empresa?.igv) || 18;
-  const { activePromos: activePromosList, rate: discount, amt: discountAmt } = computeCartPromotionsDiscount(cart, sucursalId, appliedCodes);
+  const { activePromos: activePromosList, rate: discount, amt: discountAmt } = computeCartPromotionsDiscount(
+    cart,
+    sucursalId,
+    appliedCodes,
+    promosSource,
+  );
   const cartBreakdown = calcCartTotals(cart, discountAmt, igvRate);
   const subtotal = cartBreakdown.importeBruto;
   const total = cartBreakdown.total;
@@ -1615,10 +1864,51 @@ const StepCliente = ({
     }
   };
 
-  const handleSearch = () => {
+  const sanitizeDoc = (type, value) => (
+    type === 'PASAPORTE'
+      ? String(value || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 12)
+      : sanitizeDocNumber(type, value)
+  );
+
+  const resolvedDocTypeId = apiMode && docType !== '-'
+    ? resolveTipoDocumentoId(docType, tiposDocQuery.data || [])
+    : null;
+
+  const handleSearch = async () => {
     if (docType === '-') return;
     setSaleError('');
     setCrmQuoteFeedback(null);
+    if (apiMode) {
+      if (!canVerClientes) {
+        setSaleError('No tienes permiso para consultar clientes.');
+        return;
+      }
+      try {
+        const res = await posService.listClientes(
+          { q: docNumber.trim(), tipo_documento_id: resolvedDocTypeId || undefined, limit: 25 },
+          { tiposDocMap: new Map((tiposDocQuery.data || []).map((d) => [String(d.id), d])) },
+        );
+        const found = res.items.find(
+          (c) => c.docType === docType && String(c.docNumber) === docNumber.trim(),
+        );
+        if (found) {
+          setClient(found);
+          setClientForm({
+            nombre: found.name || '',
+            apellidos: found.surname || '',
+            documento: found.docNumber || '',
+            telefono: found.telefono || '',
+            correo: found.correo || '',
+          });
+        } else {
+          setClient(null);
+          setClientForm({ nombre: '', apellidos: '', documento: docNumber, telefono: '', correo: '' });
+        }
+      } catch (err) {
+        setSaleError(formatPosApiError(err, 'No se pudo consultar el padrón de clientes.'));
+      }
+      return;
+    }
     const allClients = [
       ...simulatedClients,
       ...JSON.parse(localStorage.getItem('ersoft_clients') || '[]'),
@@ -1641,10 +1931,14 @@ const StepCliente = ({
 
   const handleKeyDown = (e) => { if (e.key === 'Enter') handleSearch(); };
 
-  const handleAddClient = () => {
+  const handleAddClient = async () => {
     if (docType === '-') return;
     setSaleError('');
     setCrmQuoteFeedback(null);
+    if (apiMode && !canCrearEditarCliente) {
+      setSaleError('No tienes permiso para crear o editar clientes.');
+      return;
+    }
     const effectiveDocNumber = docNumber.trim() || clientForm.documento.trim();
     const errs = {};
 
@@ -1652,7 +1946,9 @@ const StepCliente = ({
       ? (!clientForm.nombre?.trim() || clientForm.nombre.trim().length < 3 ? 'Razón Social es obligatoria (mín. 3 caracteres).' : null)
       : validateName(clientForm.nombre, 'Nombres');
     const eApellidos = docType === 'RUC' ? null : validateName(clientForm.apellidos, 'Apellidos');
-    const eDoc       = validateDocNumber(docType, effectiveDocNumber);
+    const eDoc       = docType === 'PASAPORTE'
+      ? (isValidPassportNumber(effectiveDocNumber) ? null : 'Pasaporte inválido (6 a 12 caracteres alfanuméricos).')
+      : validateDocNumber(docType, effectiveDocNumber);
     const eTel       = validatePhone(clientForm.telefono);
     const eEmail     = validateEmail(clientForm.correo);
 
@@ -1669,6 +1965,31 @@ const StepCliente = ({
       return;
     }
     setClientErrors({});
+
+    if (apiMode) {
+      try {
+        const created = await posService.createCliente(
+          {
+            docType,
+            docNumber: effectiveDocNumber,
+            name: clientForm.nombre.trim(),
+            surname: clientForm.apellidos.trim(),
+            telefono: clientForm.telefono.trim(),
+            correo: clientForm.correo.trim(),
+            sucursal_id: isUuid(sucursalId) ? sucursalId : null,
+          },
+          { tiposDocumento: tiposDocQuery.data || [] },
+        );
+        await onClientesMutated();
+        setClient(created);
+        setClientForm((prev) => ({ ...prev, documento: effectiveDocNumber }));
+        setAddClientMsg('✓ Cliente guardado y seleccionado');
+        setTimeout(() => setAddClientMsg(''), 3000);
+      } catch (err) {
+        setSaleError(formatPosApiError(err, 'No se pudo guardar el cliente.'));
+      }
+      return;
+    }
 
     const newClient = {
       id: Date.now(),
@@ -1693,6 +2014,10 @@ const StepCliente = ({
   };
 
   const handleApplyDiscount = () => {
+    if (!canAplicarDescuento) {
+      setDiscountMsg('✗ No tienes permiso para aplicar códigos de descuento.');
+      return;
+    }
     const code = discountCode.trim().toUpperCase();
     if (!code) {
       setDiscountMsg('');
@@ -1733,7 +2058,7 @@ const StepCliente = ({
     setAppliedCodes(prev => prev.filter(c => c !== codeToRemove));
   };
 
-  const docPlaceholder = { DNI: '8 dígitos', CE: '9 dígitos', RUC: '11 dígitos', '-': 'Clientes Varios (-)' };
+  const docPlaceholder = { DNI: '8 dígitos', CE: '9 dígitos', RUC: '11 dígitos', PASAPORTE: '6 a 12 caracteres', '-': 'Clientes Varios (-)' };
 
   const billingMode = normalizeBillingMode(empresa.modo_facturacion);
   const isRusRucEmpresa = empresa?.tipoDocumento === 'RUC';
@@ -1799,7 +2124,7 @@ const StepCliente = ({
       return;
     }
 
-    if (!can('cotizaciones_pos_crm', 'CREAR')) {
+    if (!canCotizarCrm) {
       setSaleError('No tienes permiso para registrar cotizaciones en el CRM.');
       return;
     }
@@ -1919,7 +2244,13 @@ const StepCliente = ({
   };
 
   const proceed = () => {
-    if (!can('ventas_caja', 'CREAR')) return;
+    if (!(condicionPago === 'CREDITO' ? canVenderCredito : canVenderContado)) {
+      return setSaleError(
+        condicionPago === 'CREDITO'
+          ? 'No tienes permiso para vender al crédito.'
+          : 'No tienes permiso para vender al contado.',
+      );
+    }
     const isVariosSelected = docType === '-';
     const effectiveDoc = isVariosSelected ? '-' : (clientForm.documento?.trim() || docNumber?.trim() || '');
     const rawAdelanto = condicionPago === 'CREDITO' && usarAdelanto ? Number(adelantoMonto || 0) : 0;
@@ -1961,6 +2292,7 @@ const StepCliente = ({
         }
       : {
           ...clientForm,
+          id: client?.id ?? null,
           nombre: clientForm.nombre || client?.name || client?.nombre || '',
           apellidos: clientForm.apellidos || client?.surname || client?.apellidos || '',
           documento: effectiveDoc,
@@ -2053,7 +2385,7 @@ const StepCliente = ({
             <input
               value={docType === '-' ? 'Clientes Varios (sin documento)' : docNumber}
               disabled={docType === '-'}
-              onChange={e => { setDocNumber(sanitizeDocNumber(docType, e.target.value)); setSaleError(''); }}
+              onChange={e => { setDocNumber(sanitizeDoc(docType, e.target.value)); setSaleError(''); }}
               onKeyDown={handleKeyDown}
               placeholder={`Digite aquí la documentación del cliente (${docPlaceholder[docType]})`}
               className={`flex-1 px-4 py-2 border rounded-full text-sm outline-none focus:ring-1 focus:ring-yellow-500 disabled:opacity-60 ${ds.inputCls}`}
@@ -2274,8 +2606,8 @@ const StepCliente = ({
                 }
               }}
             >
-              <option value="CONTADO">CONTADO</option>
-              <option value="CREDITO">CREDITO</option>
+              <option value="CONTADO" disabled={!canVenderContado}>CONTADO</option>
+              <option value="CREDITO" disabled={!canVenderCredito}>CREDITO</option>
             </Input>
 
             {condicionPago === 'CREDITO' && (
@@ -2499,13 +2831,26 @@ const StepCliente = ({
             <div className="flex flex-col gap-2">
               <div className="flex items-center gap-2">
                 <span className={`text-xs ${theme === 'dark' ? 'text-gray-400' : 'text-gray-500'}`}>Ingrese el COD aquí</span>
-                <input value={discountCode} onChange={e => setDiscountCode(e.target.value)}
-                  className={`flex-1 text-sm border-b bg-transparent outline-none py-1 ${inputCls}`} />
-                <button type="button" onClick={handleApplyDiscount}
-                  className="px-4 py-1.5 bg-gray-800 hover:bg-gray-700 text-white text-xs font-bold rounded-full">
+                <input
+                  value={discountCode}
+                  disabled={!canAplicarDescuento}
+                  onChange={e => setDiscountCode(e.target.value)}
+                  className={`flex-1 text-sm border-b bg-transparent outline-none py-1 disabled:opacity-50 ${inputCls}`}
+                />
+                <button
+                  type="button"
+                  disabled={!canAplicarDescuento}
+                  onClick={handleApplyDiscount}
+                  className="px-4 py-1.5 bg-gray-800 hover:bg-gray-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold rounded-full"
+                >
                   APLICAR
                 </button>
               </div>
+              {!canAplicarDescuento && (
+                <p className={`text-[11px] ${ds.muted}`}>
+                  Tu rol no cuenta con permiso para aplicar códigos de descuento.
+                </p>
+              )}
               {discountMsg && (
                 <p className={`text-xs ${discountMsg.startsWith('✓') ? 'text-green-400' : 'text-red-400'}`}>{discountMsg}</p>
               )}
@@ -2529,11 +2874,12 @@ const StepCliente = ({
             <h2 className={`font-bold italic text-base ${text}`}>Descripción</h2>
           </div>
           <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2">
-            {cart.map(({ item, qty }) => {
+            {cart.map((line) => {
+              const { item, qty } = line;
               const unitLbl = getUnitLabel(item);
               const sub = calcExactSubtotal(qty, item.precio);
               return (
-                <div key={item.id} className={`px-3 py-2 rounded-xl border ${theme === 'dark' ? 'border-gray-700' : 'border-gray-200'}`}>
+                <div key={line.cartKey || item.id} className={`px-3 py-2 rounded-xl border ${theme === 'dark' ? 'border-gray-700' : 'border-gray-200'}`}>
                   <p className={`text-xs font-bold uppercase truncate ${text}`}>{item.nombre}</p>
                   {item.varianteId && (
                     <p className="text-[10px] text-indigo-400 font-semibold">
@@ -2935,16 +3281,36 @@ const buildProformaHTML = (empresa, cart, saleData, vendedor) => {
 </html>`;
 };
 
-const StepPago = ({ saleData, cart, onBack, onSaleSaved, onResetSale, theme, pageBg }) => {
+const StepPago = ({
+  saleData,
+  cart,
+  onBack,
+  onSaleSaved,
+  onResetSale,
+  theme,
+  pageBg,
+  seriesList = [],
+  activeCaja = null,
+  crmPreloadInfo = null,
+}) => {
   const ds = useDS();
   const { can } = usePermission();
   const {
     registrarVenta,
     registrarCobroVentaPOS,
     cuentasFinancieras,
+    cuentasFinancierasPos,
+    emitirVentaApi,
     refreshFinanzas,
     assertCanOperatePOS,
   } = useFinanzas();
+  const apiMode = isApiEnabled();
+  const posAccounts = apiMode ? (cuentasFinancierasPos || cuentasFinancieras) : cuentasFinancieras;
+  const [submittingSale, setSubmittingSale] = useState(false);
+  const [usarPagoMixto, setUsarPagoMixto] = useState(false);
+  const [segundoMetodoId, setSegundoMetodoId] = useState('');
+  const [segundoMonto, setSegundoMonto] = useState('');
+  const [segundaReferencia, setSegundaReferencia] = useState('');
   const [saleError, setSaleError] = useState('');
   const savedRef = useRef(false);
   const navigate = useNavigate();
@@ -3270,9 +3636,13 @@ const StepPago = ({ saleData, cart, onBack, onSaleSaved, onResetSale, theme, pag
     }
   };
 
-  const saveComprobante = () => {
+  const saveComprobante = async () => {
     if (savedRef.current) return true;
-    if (!can('ventas_caja', 'CREAR')) { setSaleError('No tienes permiso para emitir ventas.'); return false; }
+    const hasSellPerm = saleData.condicion_pago === 'CREDITO'
+      ? can('ventas_pos', 'VENDER_CREDITO')
+      : can('ventas_pos', 'VENDER_CONTADO');
+    if (!hasSellPerm) { setSaleError('No tienes permiso para emitir ventas.'); return false; }
+    if (apiMode) return saveComprobanteApi();
     try { assertCanOperatePOS(saleData.sucursalId); } catch (error) { setSaleError(error.message); return false; }
     const validation = validateSale(saleData, empresa.modo_facturacion || 'INTERNO_PRE_FORMALIZACION');
     if (validation) { setSaleError(validation); return false; }
@@ -3301,8 +3671,8 @@ const StepPago = ({ saleData, cart, onBack, onSaleSaved, onResetSale, theme, pag
           const targetVar = found.variantes.find(v => String(v.id) === String(item.varianteId));
           const varNeeded = Number(((requiredVariants.get(item.varianteId) || 0) + qty).toFixed(3));
           requiredVariants.set(item.varianteId, varNeeded);
-          if (!targetVar || varNeeded > Number(targetVar.stock || 0)) {
-            setSaleError(`Stock insuficiente en la variante seleccionada: ${item.nombre}.`); return false;
+          if (!targetVar || targetVar.activo === false || varNeeded > Number(targetVar.stock || 0)) {
+            setSaleError(`Stock insuficiente o variante inactiva: ${item.nombre}.`); return false;
           }
         }
       }
@@ -3572,8 +3942,122 @@ const StepPago = ({ saleData, cart, onBack, onSaleSaved, onResetSale, theme, pag
     }
   };
 
-  const openTicket = () => {
-    if (!saveComprobante()) return;
+  // Total cobrado con el primer método cuando hay pago mixto (CONTADO)
+  const segundoMontoNum = usarPagoMixto ? Math.max(0, Number(segundoMonto) || 0) : 0;
+  const primerMonto = Number(((saleData?.total || 0) - segundoMontoNum).toFixed(2));
+  const segundoMetodoObj = usarPagoMixto
+    ? posMetodos.find((m) => String(m.id) === String(segundoMetodoId)) || null
+    : null;
+
+  const saveComprobanteApi = async () => {
+    if (submittingSale) return false;
+    const validation = validateSale(saleData, empresa.modo_facturacion || 'INTERNO_PRE_FORMALIZACION');
+    if (validation) { setSaleError(validation); return false; }
+    if (!cart.length) { setSaleError('El carrito está vacío.'); return false; }
+
+    const serieObj = resolveSerieComprobanteForSale(seriesList, saleData.sucursalId, saleData.saleType);
+    if (!serieObj?.id) {
+      setSaleError('No existe una serie activa configurada en la sucursal para este tipo de comprobante.');
+      return false;
+    }
+    const defaultAlmacenId = (almacenes || []).find(
+      (a) => String(a.sucursalId ?? a.sucursal_id) === String(saleData.sucursalId),
+    )?.id || null;
+
+    const buildPago = (pm, monto, referencia) => ({
+      metodo_pago_id: pm.id,
+      monto,
+      cuenta_financiera_id: pm.es_efectivo
+        ? null
+        : resolveAccountForPaymentMethod(pm, saleData.sucursalId, posAccounts)?.id || null,
+      referencia: referencia || null,
+      es_efectivo: Boolean(pm.es_efectivo),
+    });
+
+    let pagos = [];
+    if (saleData.condicion_pago === 'CREDITO') {
+      pagos = (saleData.adelanto_monto || 0) > 0
+        ? (saleData.pagos || []).map((p) => {
+            const pm = metodosPago.find((m) => String(m.id) === String(p.metodo_pago_id));
+            return {
+              metodo_pago_id: p.metodo_pago_id,
+              monto: p.monto,
+              cuenta_financiera_id: p.es_efectivo ? null : (p.cuenta_destino_id || p.cuenta_id || null),
+              referencia: p.referencia || null,
+              es_efectivo: Boolean(p.es_efectivo ?? pm?.es_efectivo),
+            };
+          })
+        : [];
+    } else {
+      if (!selectedMetodoObj || selectedMetodoObj.activo === false) {
+        setSaleError('Selecciona un medio de pago habilitado.'); return false;
+      }
+      if (usarPagoMixto) {
+        if (!segundoMetodoObj || segundoMetodoObj.id === selectedMetodoObj.id) {
+          setSaleError('Selecciona un segundo método de pago distinto.'); return false;
+        }
+        if (!(segundoMontoNum > 0) || !(primerMonto > 0)) {
+          setSaleError('Los montos del pago mixto deben ser mayores a 0 y sumar el total.'); return false;
+        }
+      }
+      if (selectedMetodoObj.es_efectivo && Number(montoRecibido) < primerMonto) {
+        setSaleError('Completa el monto en efectivo recibido.'); return false;
+      }
+      if (!selectedMetodoObj.es_efectivo && selectedMetodoObj.requiere_referencia && !referenciaPago.trim()) {
+        setSaleError(`Ingresa el N° de operación requerido para ${selectedMetodoObj.nombre}.`); return false;
+      }
+      pagos = [buildPago(selectedMetodoObj, usarPagoMixto ? primerMonto : saleData.total, referenciaPago.trim())];
+      if (usarPagoMixto && segundoMetodoObj) {
+        if (!segundoMetodoObj.es_efectivo && segundoMetodoObj.requiere_referencia && !segundaReferencia.trim()) {
+          setSaleError(`Ingresa el N° de operación requerido para ${segundoMetodoObj.nombre}.`); return false;
+        }
+        pagos.push(buildPago(segundoMetodoObj, segundoMontoNum, segundaReferencia.trim()));
+      }
+    }
+
+    if (pagos.some((p) => p.es_efectivo) && !isUuid(activeCaja?.id)) {
+      setSaleError('Debes tener una caja abierta para registrar pagos en efectivo.');
+      return false;
+    }
+    const pagosApi = pagos.map((p) => ({
+      metodo_pago_id: p.metodo_pago_id,
+      monto: p.monto,
+      cuenta_financiera_id: p.cuenta_financiera_id,
+      referencia: p.referencia,
+    }));
+
+    setSubmittingSale(true);
+    try {
+      const createdVenta = await emitirVentaApi({
+        sucursal_id: saleData.sucursalId,
+        serie_comprobante_id: serieObj.id,
+        tipo_comprobante: saleData.saleType,
+        cliente_id: isUuid(saleData.client?.id) ? saleData.client.id : null,
+        condicion_pago: saleData.condicion_pago,
+        caja_sesion_id: isUuid(activeCaja?.id) ? activeCaja.id : null,
+        descuento_global: saleData.discountAmt || 0,
+        comprobante_externo_sunat: saleData.comprobante_externo_sunat || null,
+        oportunidad_origen_id: isUuid(crmPreloadInfo?.oportunidadId) ? crmPreloadInfo.oportunidadId : null,
+        default_almacen_id: defaultAlmacenId,
+        items: cart,
+        pagos: pagosApi,
+        cuotas: saleData.condicion_pago === 'CREDITO' ? (saleData.venta_al_credito || []) : [],
+      });
+      saleIdRef.current = createdVenta?.numero_comprobante || createdVenta?.id || getSaleId();
+      savedRef.current = true;
+      clearPosDraft();
+      if (typeof onSaleSaved === 'function') onSaleSaved();
+      return true;
+    } catch (error) {
+      setSaleError(formatPosApiError(error, 'No se pudo emitir la venta.'));
+      return false;
+    } finally {
+      setSubmittingSale(false);
+    }
+  };
+
+  const openTicket = async () => {
+    if (!(await saveComprobante())) return;
     const saleId = getSaleId();
     const effectiveMethod = saleData?.condicion_pago === 'CREDITO' ? 'credit' : selectedMethod;
     const html = buildTicketHTML(empresa, cart, saleData, effectiveMethod, saleId, user?.name || user?.username || 'Vendedor');
@@ -3594,9 +4078,9 @@ const StepPago = ({ saleData, cart, onBack, onSaleSaved, onResetSale, theme, pag
     }
   };
 
-  const handleSendWhatsApp = () => {
+  const handleSendWhatsApp = async () => {
     if (!phone.trim()) return;
-    if (!saveComprobante()) return;
+    if (!(await saveComprobante())) return;
     const clientName = saleData?.client ? `${saleData.client.nombre} ${saleData.client.apellidos}` : 'cliente';
     const items = cart.map(({ item, qty }) => `• ${item.nombre} x${qty} ${getUnitLabel(item)} = S/. ${calcExactSubtotal(qty, item.precio).toFixed(2)}`).join('%0A');
     const msg = `*Comprobante de compra - ${empresa?.razonSocial || 'ERSOFT'}*%0AFecha: ${new Date().toLocaleString('es-PE')}%0ACliente: ${clientName}%0A%0A${items}%0A%0A*TOTAL: S/. ${(saleData?.total || 0).toFixed(2)}*%0A%0AGracias por su compra.`;
@@ -3647,7 +4131,7 @@ const StepPago = ({ saleData, cart, onBack, onSaleSaved, onResetSale, theme, pag
 
     const isCashInsufficient =
       selectedMetodoObj.es_efectivo &&
-      (!Number.isFinite(Number(montoRecibido)) || Number(montoRecibido) < saleData.total);
+      (!Number.isFinite(Number(montoRecibido)) || Number(montoRecibido) < (apiMode && usarPagoMixto ? primerMonto : saleData.total));
     const isReferenceMissing =
       !selectedMetodoObj.es_efectivo &&
       Boolean(selectedMetodoObj.requiere_referencia) &&
@@ -3777,7 +4261,7 @@ const StepPago = ({ saleData, cart, onBack, onSaleSaved, onResetSale, theme, pag
             const cuentaResuelta = resolveAccountForPaymentMethod(
               pm,
               saleData.sucursalId,
-              cuentasFinancieras,
+              posAccounts,
             );
             const isDigitalCard = ['YAPE', 'PLIN'].includes(pm.codigo) || pm.tipo === 'digital';
             return (
@@ -3883,6 +4367,52 @@ const StepPago = ({ saleData, cart, onBack, onSaleSaved, onResetSale, theme, pag
               </div>
             );
           })}
+          {apiMode && (
+            <div className={`w-full p-4 rounded-xl border space-y-2 ${theme === 'dark' ? 'bg-gray-800/40 border-gray-700' : 'bg-gray-50 border-gray-200'}`}>
+              <label className={`flex items-center gap-2 text-xs font-bold uppercase tracking-wider ${text}`}>
+                <input
+                  type="checkbox"
+                  checked={usarPagoMixto}
+                  disabled={ticketGenerated}
+                  onChange={(e) => { setUsarPagoMixto(e.target.checked); setSaleError(''); }}
+                />
+                Pago mixto (2 métodos)
+              </label>
+              {usarPagoMixto && (
+                <div className="space-y-2">
+                  <select
+                    value={segundoMetodoId}
+                    onChange={(e) => setSegundoMetodoId(e.target.value)}
+                    className={`w-full px-3 py-2 border rounded-lg text-sm ${ds.inputCls}`}
+                  >
+                    <option value="">Segundo método…</option>
+                    {posMetodos
+                      .filter((m) => m.activo !== false && String(m.id) !== String(selectedMethod))
+                      .map((m) => <option key={m.id} value={m.id}>{m.nombre}</option>)}
+                  </select>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={segundoMonto}
+                    onChange={(e) => setSegundoMonto(e.target.value)}
+                    placeholder="Monto del segundo método (S/)"
+                    className={`w-full px-3 py-2 border rounded-lg text-sm ${ds.inputCls}`}
+                  />
+                  <input
+                    type="text"
+                    value={segundaReferencia}
+                    onChange={(e) => setSegundaReferencia(e.target.value)}
+                    placeholder="N° de operación (segundo método)"
+                    className={`w-full px-3 py-2 border rounded-lg text-sm ${ds.inputCls}`}
+                  />
+                  <p className={`text-[11px] ${subTx}`}>
+                    Primer método: S/ {primerMonto.toFixed(2)} · Segundo: S/ {segundoMontoNum.toFixed(2)}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
           <button type="button" disabled={ticketGenerated} onClick={onBack} className={`text-sm mt-1 ${subTx} hover:underline text-left`}>
             ← Volver a datos del cliente
           </button>
@@ -3995,7 +4525,7 @@ const Ventas = () => {
   const ds = useDS();
   const navigate = useNavigate();
   const location = useLocation();
-  const { isGlobalScope, effectiveSucursalId } = usePermission();
+  const { isGlobalScope, effectiveSucursalId, can } = usePermission();
   const { posPreload, limpiarEnvioAPOS } = useCRM();
   const { productos, servicios } = useInventario();
   const {
@@ -4070,6 +4600,15 @@ const Ventas = () => {
   const [lastQuoteSignature, setLastQuoteSignature] = useState(initialBoot.lastQuoteSignature);
   const [lastQuoteInfo, setLastQuoteInfo] = useState(initialBoot.lastQuoteInfo);
   const [saleCompleted, setSaleCompleted] = useState(false);
+  const apiMode = isApiEnabled();
+
+  const sucursalesQuery = useSucursalesQuery();
+  const promosVigentesQuery = usePromocionesQuery({ solo_vigentes: true, activa: true, limit: 100 });
+  const seriesQuery = useSeriesQuery({
+    sucursal_id: isUuid(sucursalId) ? sucursalId : undefined,
+    activa: true,
+  });
+  const cajaActivaPosQuery = useCajaActivaQuery(isUuid(sucursalId) ? sucursalId : undefined);
 
   // If a new CRM posPreload arrives while Ventas is already mounted, hydrate synchronously before guards run
   if (incomingPreloadStamp && incomingPreloadStamp !== processedPreloadStamp && allowedIncomingPreload) {
@@ -4135,6 +4674,7 @@ const Ventas = () => {
 
   // Synchronize FinanzasContext with localStorage sessions opened/closed in Caja.jsx
   useEffect(() => {
+    if (apiMode) return;
     if (typeof refreshFinanzas === 'function') {
       refreshFinanzas();
     }
@@ -4186,8 +4726,15 @@ const Ventas = () => {
     return <Navigate to={routeGuard.redirectTo} state={location.state} replace />;
   }
 
+  if (!can('ventas_pos', 'ACCESO')) {
+    return <Navigate to="/principal" replace />;
+  }
+
   // Feature 1: Bloqueo Estricto de Ventas sin Caja Abierta o desde Otro Dispositivo
-  const activeCaja = typeof getActiveCajaByBranch === 'function' ? getActiveCajaByBranch(sucursalId, user) : null;
+  const localActiveCaja = typeof getActiveCajaByBranch === 'function' ? getActiveCajaByBranch(sucursalId, user) : null;
+  const activeCaja = apiMode
+    ? (cajaActivaPosQuery.data?.sesion_activa || null)
+    : localActiveCaja;
   const blockedCheck = typeof isCajaBlockedForCurrentUser === 'function' ? isCajaBlockedForCurrentUser(sucursalId, user) : { blocked: false };
   const branchCanOperate = Boolean(activeCaja && !blockedCheck.blocked);
   const posAccess = resolvePosAccessState({
@@ -4200,7 +4747,7 @@ const Ventas = () => {
     user,
   });
 
-  const branches = getBranches();
+  const branches = (apiMode && sucursalesQuery.data?.length) ? sucursalesQuery.data : getBranches();
   const currentBranchName = branches.find(b => String(b.id) === String(sucursalId))?.nombre || `Sucursal #${sucursalId}`;
 
   if (posAccess.locked) {
@@ -4280,6 +4827,13 @@ const Ventas = () => {
     crmPreloadInfo,
     appliedCodes,
     setAppliedCodes,
+    branchesList: branches,
+    promosSource: apiMode ? (promosVigentesQuery.data?.items || []) : null,
+    onManualRefreshPos: () => Promise.all([
+      promosVigentesQuery.refetch(),
+      seriesQuery.refetch(),
+      cajaActivaPosQuery.refetch(),
+    ]),
   };
 
   if (routeGuard.step === 1) {
@@ -4322,6 +4876,8 @@ const Ventas = () => {
         {...sharedProps}
         cart={cart}
         saleData={saleData}
+        seriesList={seriesQuery.data || []}
+        activeCaja={activeCaja}
         onSaleSaved={() => setSaleCompleted(true)}
         onResetSale={handleResetAfterSale}
         onBack={() => navigate('/ventas/cliente')}
