@@ -13,7 +13,8 @@ import ProfitLossKpiGrid from './ProfitLossKpiGrid';
 import ProfitLossTable from './ProfitLossTable';
 import { exportProfitLossExcel } from '../../utils/exportProfitLossExcel';
 import { calculateProfitLoss, computePresetRange } from '../../utils/profitLossCalculations';
-import { getBranches, todayLima } from '../../utils/businessData';
+import { todayLima } from '../../utils/businessData';
+import { useRendicionesSucursales } from '../../hooks/useTesoreriaQueries';
 
 const VIEW_MODES = [
   { key: 'todo', label: 'Completo' },
@@ -41,16 +42,19 @@ export const EstadoResultadosPanel = ({ initialBranchId }) => {
 
   const [viewMode, setViewMode] = useState('todo');
   const [exportToast, setExportToast] = useState(null);
+  const [exportError, setExportError] = useState('');
 
-  const hasAccess = can('estado_resultados', 'VER');
+  const hasAccess = can('tesoreria', 'VER_PL');
+  const canExportPl = can('tesoreria', 'EXPORTAR_PL');
+  const { sucursales: rawBranches } = useRendicionesSucursales();
 
   const branches = useMemo(() => {
-    const raw = getBranches() || [];
+    const raw = Array.isArray(rawBranches) ? rawBranches : [];
     return raw.map((b) => ({
       id: String(b.id),
       nombre: b.nombre || b.nombreComercial || `Sucursal #${b.id}`,
     }));
-  }, []);
+  }, [rawBranches]);
 
   const refToday = useMemo(() => todayLima(), []);
   const initialRange = useMemo(() => computePresetRange('ANIO_ACTUAL', refToday), [refToday]);
@@ -97,6 +101,11 @@ export const EstadoResultadosPanel = ({ initialBranchId }) => {
   };
 
   const handleExportExcel = () => {
+    if (!canExportPl) {
+      setExportError('Tu rol no tiene permiso para exportar el Estado de Resultados.');
+      return;
+    }
+    setExportError('');
     const fileName = exportProfitLossExcel(profitLossData);
     setExportToast(fileName);
     setTimeout(() => setExportToast(null), 5000);
@@ -146,6 +155,12 @@ export const EstadoResultadosPanel = ({ initialBranchId }) => {
           ))}
         </div>
       </div>
+
+      {exportError && (
+        <p role="alert" className="text-xs font-semibold text-red-400 bg-red-500/10 border border-red-500/25 rounded-xl px-4 py-2">
+          {exportError}
+        </p>
+      )}
 
       {exportToast && (
         <div role="status" className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-500 text-xs font-semibold">

@@ -10,8 +10,9 @@ import EmptyState from '../ui/EmptyState';
 import { TIPOS_CUENTA } from '../../utils/treasuryLedger';
 import NuevaCuentaFinancieraModal from './NuevaCuentaFinancieraModal';
 import TransferenciaInternaModal from './TransferenciaInternaModal';
+import { useRendicionesSucursales } from '../../hooks/useTesoreriaQueries';
 import {
-  loadSucursales, selectCls, formatMoneda, alcanceLabel, TIPO_CUENTA_LABEL, TIPO_CUENTA_COLOR,
+  selectCls, formatMoneda, alcanceLabel, TIPO_CUENTA_LABEL, TIPO_CUENTA_COLOR,
 } from './rendicionesUtils';
 
 /** Grilla de cuentas financieras con saldo real, filtros y acciones de creación/transferencia. */
@@ -19,18 +20,19 @@ const CuentasFinancierasPanel = () => {
   const ds = useDS();
   const { can, isGlobalScope, effectiveSucursalId } = usePermission();
   const { cuentasFinancieras, eliminarCuentaFinanciera } = useFinanzas();
-  const sucursales = useMemo(() => loadSucursales(), []);
+  const { sucursales } = useRendicionesSucursales();
 
   const [sucursalFiltro, setSucursalFiltro] = useState(isGlobalScope ? 'TODAS' : String(effectiveSucursalId ?? ''));
   const [tipoFiltro, setTipoFiltro] = useState('TODOS');
   const [modalCuenta, setModalCuenta] = useState(null); // null | { cuenta?: object }
   const [cuentaAEliminar, setCuentaAEliminar] = useState(null);
   const [errorEliminar, setErrorEliminar] = useState('');
+  const [eliminando, setEliminando] = useState(false);
   const [showTransferencia, setShowTransferencia] = useState(false);
   const [aviso, setAviso] = useState('');
 
-  const canCrear = can('cuentas_financieras', 'CREAR');
-  const canTransferir = can('cuentas_financieras', 'TRANSFERIR');
+  const canCrear = can('tesoreria', 'GESTIONAR_CUENTAS_SEDE') || can('tesoreria', 'GESTIONAR_CUENTAS_CORPORATIVAS');
+  const canTransferir = can('tesoreria', 'TRANSFERIR_FONDOS');
 
   const filas = useMemo(() => cuentasFinancieras
     .filter((c) => isGlobalScope || (!c.es_corporativa && String(c.sucursal_id) === String(effectiveSucursalId)))
@@ -39,15 +41,18 @@ const CuentasFinancierasPanel = () => {
     .filter((c) => tipoFiltro === 'TODOS' || c.tipo_cuenta === tipoFiltro),
   [cuentasFinancieras, isGlobalScope, effectiveSucursalId, sucursalFiltro, tipoFiltro]);
 
-  const handleConfirmDelete = () => {
-    if (!cuentaAEliminar) return;
+  const handleConfirmDelete = async () => {
+    if (!cuentaAEliminar || eliminando) return;
+    setEliminando(true);
+    setErrorEliminar('');
     try {
-      eliminarCuentaFinanciera(cuentaAEliminar.id);
+      await eliminarCuentaFinanciera(cuentaAEliminar.id);
       setAviso(`Cuenta «${cuentaAEliminar.nombre}» eliminada correctamente.`);
       setCuentaAEliminar(null);
-      setErrorEliminar('');
     } catch (err) {
-      setErrorEliminar(err.message);
+      setErrorEliminar(err?.message || 'No se pudo eliminar la cuenta financiera.');
+    } finally {
+      setEliminando(false);
     }
   };
 
@@ -177,11 +182,11 @@ const CuentasFinancierasPanel = () => {
             )}
 
             <div className="flex gap-3">
-              <Btn type="button" variant="secondary" fullWidth onClick={() => { setCuentaAEliminar(null); setErrorEliminar(''); }}>
+              <Btn type="button" variant="secondary" fullWidth disabled={eliminando} onClick={() => { setCuentaAEliminar(null); setErrorEliminar(''); }}>
                 Cancelar
               </Btn>
-              <Btn type="button" variant="danger" fullWidth onClick={handleConfirmDelete}>
-                Eliminar
+              <Btn type="button" variant="danger" fullWidth disabled={eliminando} onClick={handleConfirmDelete}>
+                {eliminando ? 'Eliminando…' : 'Eliminar'}
               </Btn>
             </div>
           </Card>

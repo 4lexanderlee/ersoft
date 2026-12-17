@@ -8,8 +8,9 @@ import { resolveAccountForPaymentMethod } from '../../utils/treasuryLedger';
 import Card from '../ui/Card';
 import Btn from '../ui/Btn';
 import Input from '../ui/Input';
+import { useRendicionesSucursales } from '../../hooks/useTesoreriaQueries';
 import {
-  CATEGORIAS_GASTO, loadSucursales, desglosarIGV, formatPEN, selectCls, cuentaOptionLabel, sugerirCuentaPorMetodo,
+  CATEGORIAS_GASTO, desglosarIGV, formatPEN, selectCls, cuentaOptionLabel, sugerirCuentaPorMetodo,
 } from './rendicionesUtils';
 
 /** Formulario de solicitud de rendición de gasto operativo. Nace en PENDIENTE_APROBACION. */
@@ -19,7 +20,7 @@ const GastoRendicionModal = ({ onClose, onSaved, branchId = 'TODAS' }) => {
   const { metodosPago } = useEmpresa();
   const { can, effectiveSucursalId } = usePermission();
   const { crearRendicion, getCuentasDisponibles } = useFinanzas();
-  const sucursales = useMemo(() => loadSucursales(), []);
+  const { sucursales } = useRendicionesSucursales();
   const metodosTesoreria = useMemo(
     () => metodosPago.filter((m) => m.activo !== false && m.disponible_en_tesoreria !== false),
     [metodosPago],
@@ -37,6 +38,7 @@ const GastoRendicionModal = ({ onClose, onSaved, branchId = 'TODAS' }) => {
     observaciones: '',
   });
   const [errors, setErrors] = useState({});
+  const [submitting, setSubmitting] = useState(false);
 
   const cuentasDisponibles = useMemo(
     () => getCuentasDisponibles(form.sucursal_id, 'PEN'),
@@ -48,11 +50,12 @@ const GastoRendicionModal = ({ onClose, onSaved, branchId = 'TODAS' }) => {
   const montoNum = parseFloat(form.monto) || 0;
   const { subtotal, igv } = desglosarIGV(montoNum);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!can('tesoreria_gastos', 'CREAR')) { setErrors({ general: 'Tu rol no puede crear rendiciones.' }); return; }
+    if (submitting) return;
+    if (!can('tesoreria', 'CREAR_RENDICION')) { setErrors({ general: 'Tu rol no puede crear rendiciones.' }); return; }
     const errs = {};
-    if (!form.concepto.trim()) errs.concepto = 'Describe el gasto.';
+    if (!form.concepto.trim() || form.concepto.trim().length < 3) errs.concepto = 'Describe el gasto (mínimo 3 caracteres).';
     if (!(montoNum > 0)) errs.monto = 'Ingresa un monto mayor a 0.';
     if (form.tiene_credito_fiscal_igv && !form.comprobante_referencia.trim()) {
       errs.comprobante_referencia = 'Indica la factura que sustenta el crédito fiscal.';
@@ -60,21 +63,29 @@ const GastoRendicionModal = ({ onClose, onSaved, branchId = 'TODAS' }) => {
     if (Object.keys(errs).length) { setErrors(errs); return; }
 
     const esCajaActiva = form.cuenta_sugerida === 'CAJA_ACTIVA';
-    const nueva = crearRendicion({
-      categoria: form.categoria,
-      concepto: form.concepto.trim(),
-      monto: montoNum,
-      tiene_credito_fiscal_igv: form.tiene_credito_fiscal_igv,
-      comprobante_referencia: form.comprobante_referencia.trim() || 'Sin comprobante',
-      usuario_responsable: user?.name || 'Usuario',
-      sucursal_id: form.sucursal_id,
-      metodo_pago_sugerido_id: form.metodo_pago_sugerido_id || null,
-      origen_sugerido: form.cuenta_sugerida ? (esCajaActiva ? 'CAJA_ACTIVA' : 'CUENTA_FINANCIERA') : null,
-      cuenta_financiera_sugerida_id: form.cuenta_sugerida && !esCajaActiva ? form.cuenta_sugerida : null,
-      observaciones: form.observaciones.trim(),
-    });
-    onSaved?.(nueva);
-    onClose();
+    setSubmitting(true);
+    setErrors({});
+    try {
+      const nueva = await crearRendicion({
+        categoria: form.categoria,
+        concepto: form.concepto.trim(),
+        monto: montoNum,
+        tiene_credito_fiscal_igv: form.tiene_credito_fiscal_igv,
+        comprobante_referencia: form.comprobante_referencia.trim() || 'Sin comprobante',
+        usuario_responsable: user?.name || 'Usuario',
+        sucursal_id: form.sucursal_id,
+        metodo_pago_sugerido_id: form.metodo_pago_sugerido_id || null,
+        origen_sugerido: form.cuenta_sugerida ? (esCajaActiva ? 'CAJA_ACTIVA' : 'CUENTA_FINANCIERA') : null,
+        cuenta_financiera_sugerida_id: form.cuenta_sugerida && !esCajaActiva ? form.cuenta_sugerida : null,
+        observaciones: form.observaciones.trim(),
+      });
+      onSaved?.(nueva);
+      onClose();
+    } catch (err) {
+      setErrors({ general: err?.message || 'No se pudo registrar la rendición.' });
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -168,8 +179,8 @@ const GastoRendicionModal = ({ onClose, onSaved, branchId = 'TODAS' }) => {
             onChange={(e) => set('observaciones', e.target.value)} />
 
           <div className="flex gap-3">
-            <Btn type="button" variant="secondary" fullWidth onClick={onClose}>Cancelar</Btn>
-            <Btn type="submit" fullWidth>Enviar solicitud</Btn>
+            <Btn type="button" variant="secondary" fullWidth disabled={submitting} onClick={onClose}>Cancelar</Btn>
+            <Btn type="submit" fullWidth disabled={submitting}>{submitting ? 'Enviando…' : 'Enviar solicitud'}</Btn>
           </div>
         </Card>
       </form>

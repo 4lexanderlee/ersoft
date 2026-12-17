@@ -13,8 +13,18 @@ import {
   usePosInvalidation,
   useVentasQuery,
 } from '../hooks/usePosQueries';
+import {
+  useBalanceInicialQuery,
+  useCuentasCobrarPagarQuery,
+  useCuentasFinancierasQuery,
+  useLiquidezQuery,
+  useMovimientosTesoreriaQuery,
+  useRendicionesQuery,
+  useTesoreriaInvalidation,
+} from '../hooks/useTesoreriaQueries';
 import { isApiEnabled } from '../services/apiClient';
 import posService, { isUuid } from '../services/posService';
+import tesoreriaService, { adaptLiquidezFromApi } from '../services/tesoreriaService';
 import { isOpenCashSession, findCashSession, canUseCashSession } from '../utils/cashSession';
 import { todayLima } from '../utils/businessData';
 import {
@@ -373,6 +383,13 @@ export const FinanzasProvider = ({ children }) => {
   const apiMode = isApiEnabled();
   const apiReady = useIamApiReady();
   const { onCajaMutated, onVentaMutated, onVentaSolVinculado } = usePosInvalidation();
+  const {
+    onBalanceInicialMutated,
+    onCuentasFinancierasMutated,
+    onTransferenciaOConciliacionMutated,
+    onCxcCxpMutated,
+    onRendicionMutated,
+  } = useTesoreriaInvalidation();
 
   const canQueryCajaActiva = Boolean(
     can('caja', 'VER') || can('ventas_pos', 'ACCESO'),
@@ -380,6 +397,18 @@ export const FinanzasProvider = ({ children }) => {
   const canQueryCajaSesiones = Boolean(can('caja', 'VER'));
   const canQueryVentas = Boolean(
     can('tbf', 'VER') || can('ventas_pos', 'ACCESO'),
+  );
+  const canQueryBalance = Boolean(can('tesoreria', 'VER_BALANCE_INICIAL'));
+  const canQueryCuentasFin = Boolean(can('tesoreria', 'VER_CUENTAS_BANCOS'));
+  const canQueryLiquidez = Boolean(
+    can('tesoreria', 'VER_CUENTAS_BANCOS') || can('tesoreria', 'VER_CXC'),
+  );
+  const canQueryMovimientos = Boolean(can('tesoreria', 'VER_CUENTAS_BANCOS'));
+  const canQueryCxcCxp = Boolean(
+    can('tesoreria', 'VER_CXC') || can('tesoreria', 'VER_CXP'),
+  );
+  const canQueryRendiciones = Boolean(
+    can('tesoreria', 'CREAR_RENDICION') || can('tesoreria', 'APROBAR_RENDICION'),
   );
 
   const [localVentas, setLocalVentas] = useState(() => load('ersoft_comprobantes', []));
@@ -732,22 +761,91 @@ export const FinanzasProvider = ({ children }) => {
   };
 
   // ── 1. Balances Iniciales ──────────────────────────────────────────
-  const [balancesIniciales, setBalancesIniciales] = useState(() =>
+  const [localBalancesIniciales, setLocalBalancesIniciales] = useState(() =>
     load('ersoft_balances_iniciales', DEFAULT_BALANCES_INICIALES)
   );
 
   // ── 2. Cuentas por Cobrar y por Pagar ──────────────────────────────
-  const [cuentasCobrarPagar, setCuentasCobrarPagar] = useState(() =>
+  const [localCuentasCobrarPagar, setLocalCuentasCobrarPagar] = useState(() =>
     load('ersoft_cuentas_cobrar_pagar', DEFAULT_CUENTAS_COBRAR_PAGAR)
   );
 
   // ── 3. Rendiciones de Gastos Operativos ────────────────────────────
-  const [rendicionesGastos, setRendicionesGastos] = useState(() =>
+  const [localRendicionesGastos, setLocalRendicionesGastos] = useState(() =>
     load('ersoft_rendiciones_gastos', DEFAULT_RENDICIONES_GASTOS)
   );
 
   // ── 4. Tesorería: Cuentas Financieras y Kardex de Tesorería ────────
   const [ledger, setLedger] = useState(() => loadLedger());
+
+  // ── Queries TanStack Query de Tesorería (Etapa 5.2) ────────────────
+  const balanceInicialQuery = useBalanceInicialQuery(
+    { limit: 100, offset: 0 },
+    { enabled: canQueryBalance },
+  );
+  const cuentasFinancierasQuery = useCuentasFinancierasQuery(
+    { limit: 100, offset: 0, incluir_corporativas: true },
+    { enabled: canQueryCuentasFin },
+  );
+  const movimientosTesoreriaQuery = useMovimientosTesoreriaQuery(
+    { limit: 100, offset: 0 },
+    { enabled: canQueryMovimientos },
+  );
+  const cuentasCobrarPagarQuery = useCuentasCobrarPagarQuery(
+    { limit: 100, offset: 0 },
+    { enabled: canQueryCxcCxp },
+  );
+  const rendicionesQuery = useRendicionesQuery(
+    { limit: 100, offset: 0 },
+    { enabled: canQueryRendiciones },
+  );
+
+  const balancesIniciales = useMemo(() => {
+    if (!apiMode) return localBalancesIniciales;
+    return Array.isArray(balanceInicialQuery.data?.items)
+      ? balanceInicialQuery.data.items
+      : [];
+  }, [apiMode, balanceInicialQuery.data, localBalancesIniciales]);
+
+  const cuentasFinancieras = useMemo(() => {
+    if (!apiMode) return ledger.cuentas;
+    return Array.isArray(cuentasFinancierasQuery.data?.items)
+      ? cuentasFinancierasQuery.data.items
+      : [];
+  }, [apiMode, cuentasFinancierasQuery.data, ledger.cuentas]);
+
+  const movimientosTesoreria = useMemo(() => {
+    if (!apiMode) return ledger.movimientos;
+    return Array.isArray(movimientosTesoreriaQuery.data?.items)
+      ? movimientosTesoreriaQuery.data.items
+      : [];
+  }, [apiMode, movimientosTesoreriaQuery.data, ledger.movimientos]);
+
+  const cuentasCobrarPagar = useMemo(() => {
+    if (!apiMode) return localCuentasCobrarPagar;
+    return Array.isArray(cuentasCobrarPagarQuery.data?.items)
+      ? cuentasCobrarPagarQuery.data.items
+      : [];
+  }, [apiMode, cuentasCobrarPagarQuery.data, localCuentasCobrarPagar]);
+
+  const rendicionesGastos = useMemo(() => {
+    if (!apiMode) return localRendicionesGastos;
+    return Array.isArray(rendicionesQuery.data?.items)
+      ? rendicionesQuery.data.items
+      : [];
+  }, [apiMode, rendicionesQuery.data, localRendicionesGastos]);
+
+  const liquidezScopeParams = useMemo(() => {
+    if (!isGlobalScope && isUuid(effectiveSucursalId)) {
+      return { sucursal_id: String(effectiveSucursalId), incluir_corporativas: true };
+    }
+    return { incluir_corporativas: true };
+  }, [isGlobalScope, effectiveSucursalId]);
+
+  const liquidezQuery = useLiquidezQuery(liquidezScopeParams, {
+    enabled: canQueryLiquidez,
+    cuentas: cuentasFinancieras,
+  });
 
   const commitLedger = (next) => {
     save(STORAGE_KEYS.cuentas, next.cuentas);
@@ -771,8 +869,22 @@ export const FinanzasProvider = ({ children }) => {
     datosNuevos,
   });
 
+  const canGestionarCuentas = () =>
+    Boolean(
+      can('tesoreria', 'GESTIONAR_CUENTAS_SEDE')
+      || can('tesoreria', 'GESTIONAR_CUENTAS_CORPORATIVAS'),
+    );
+
   const requireCuentaAccess = (action, cuenta) => {
-    if (!can('cuentas_financieras', action)) throw new Error('No tienes permiso para esta operación de tesorería.');
+    const allowed =
+      action === 'TRANSFERIR'
+        ? can('tesoreria', 'TRANSFERIR_FONDOS')
+        : action === 'CONCILIAR'
+          ? can('tesoreria', 'CONCILIAR_MOVIMIENTOS')
+          : cuenta?.es_corporativa
+            ? can('tesoreria', 'GESTIONAR_CUENTAS_CORPORATIVAS')
+            : canGestionarCuentas();
+    if (!allowed) throw new Error('No tienes permiso para esta operación de tesorería.');
     if (!isGlobalScope && (cuenta?.es_corporativa || String(cuenta?.sucursal_id) !== String(effectiveSucursalId))) {
       throw new Error('Solo puedes operar cuentas de tu sucursal.');
     }
@@ -788,13 +900,6 @@ export const FinanzasProvider = ({ children }) => {
       return mapped ? String(mapped) === String(cuentaId) : false;
     });
   };
-
-  /** Cuentas activas que pueden atender un documento de la sucursal (y moneda) indicadas (Tesorería Etapa 5). */
-  const getCuentasDisponibles = (sucursalId, moneda = 'PEN') => ledger.cuentas
-    .filter((c) => c.moneda === moneda && Boolean(c.activa) && (
-      cuentaAtiendeSucursal(c, sucursalId, isGlobalScope)
-      || (c.es_corporativa && isCuentaVinculadaMetodoTesoreria(c.id, sucursalId))
-    ));
 
   /**
    * Cuentas financieras con UUID reales desde `/api/v1/catalogos-base/cuentas-financieras`
@@ -819,6 +924,17 @@ export const FinanzasProvider = ({ children }) => {
     return ledger.cuentas;
   }, [apiMode, cuentasCatalogoQuery.data, ledger.cuentas]);
 
+  /** Cuentas activas que pueden atender un documento de la sucursal (y moneda) indicadas (Tesorería Etapa 5). */
+  const getCuentasDisponibles = useCallback((sucursalId, moneda = 'PEN') => {
+    const source = apiMode
+      ? (cuentasFinancieras.length > 0 ? cuentasFinancieras : cuentasFinancierasPos)
+      : ledger.cuentas;
+    return source.filter((c) => c.moneda === moneda && Boolean(c.activa) && (
+      cuentaAtiendeSucursal(c, sucursalId, isGlobalScope)
+      || (c.es_corporativa && (apiMode || isCuentaVinculadaMetodoTesoreria(c.id, sucursalId)))
+    ));
+  }, [apiMode, cuentasFinancieras, cuentasFinancierasPos, ledger.cuentas, isGlobalScope]);
+
   const getCuentasDisponiblesPos = useCallback(
     (sucursalId, moneda = 'PEN') => {
       const targetMoneda = String(moneda || 'PEN').trim().toUpperCase();
@@ -835,12 +951,20 @@ export const FinanzasProvider = ({ children }) => {
     [cuentasFinancierasPos],
   );
 
-  const crearCuentaFinanciera = (data) => {
-    if (!can('cuentas_financieras', 'CREAR')) throw new Error('No tienes permiso para crear cuentas financieras.');
+  const crearCuentaFinanciera = async (data) => {
+    if (!canGestionarCuentas()) throw new Error('No tienes permiso para crear cuentas financieras.');
     const payload = { ...data };
+    if (payload.es_corporativa && !can('tesoreria', 'GESTIONAR_CUENTAS_CORPORATIVAS')) {
+      throw new Error('Solo MASTER puede crear cuentas corporativas.');
+    }
     if (!isGlobalScope) {
       if (payload.es_corporativa) throw new Error('Solo MASTER puede crear cuentas corporativas.');
       payload.sucursal_id = effectiveSucursalId;
+    }
+    if (apiMode) {
+      const created = await tesoreriaService.createCuentaFinanciera(payload);
+      await onCuentasFinancierasMutated();
+      return created;
     }
     const current = loadLedger();
     const result = createAccount(current, payload, ledgerCtx());
@@ -854,7 +978,14 @@ export const FinanzasProvider = ({ children }) => {
     return result.cuenta;
   };
 
-  const actualizarCuentaFinanciera = (id, patch) => {
+  const actualizarCuentaFinanciera = async (id, patch) => {
+    if (apiMode) {
+      const existing = cuentasFinancieras.find((c) => String(c.id) === String(id)) || null;
+      requireCuentaAccess('CREAR', existing);
+      const updated = await tesoreriaService.updateCuentaFinanciera(id, patch, { existing });
+      await onCuentasFinancierasMutated();
+      return updated;
+    }
     const current = loadLedger();
     const existing = current.cuentas.find((c) => String(c.id) === String(id));
     requireCuentaAccess('CREAR', existing);
@@ -870,7 +1001,14 @@ export const FinanzasProvider = ({ children }) => {
     return result.cuenta;
   };
 
-  const eliminarCuentaFinanciera = (id) => {
+  const eliminarCuentaFinanciera = async (id) => {
+    if (apiMode) {
+      const existing = cuentasFinancieras.find((c) => String(c.id) === String(id)) || null;
+      requireCuentaAccess('CREAR', existing);
+      const res = await tesoreriaService.deleteCuentaFinanciera(id);
+      await onCuentasFinancierasMutated();
+      return res;
+    }
     const current = loadLedger();
     const existing = current.cuentas.find((c) => String(c.id) === String(id));
     requireCuentaAccess('CREAR', existing);
@@ -967,7 +1105,17 @@ export const FinanzasProvider = ({ children }) => {
     return result.movimiento;
   };
 
-  const registrarTransferenciaInterna = (input) => {
+  const registrarTransferenciaInterna = async (input) => {
+    if (apiMode) {
+      const origen = cuentasFinancieras.find((c) => String(c.id) === String(input.cuenta_origen_id));
+      const destino = cuentasFinancieras.find((c) => String(c.id) === String(input.cuenta_destino_id));
+      if (!origen || !destino) throw new Error('Selecciona las cuentas de origen y destino.');
+      requireCuentaAccess('TRANSFERIR', origen);
+      requireCuentaAccess('TRANSFERIR', destino);
+      const res = await tesoreriaService.createTransferencia(input);
+      await onTransferenciaOConciliacionMutated();
+      return res;
+    }
     const current = loadLedger();
     const origen = current.cuentas.find((c) => String(c.id) === String(input.cuenta_origen_id));
     const destino = current.cuentas.find((c) => String(c.id) === String(input.cuenta_destino_id));
@@ -986,7 +1134,19 @@ export const FinanzasProvider = ({ children }) => {
     return result;
   };
 
-  const toggleConciliacionMovimiento = (movimientoId) => {
+  const toggleConciliacionMovimiento = async (movimientoId) => {
+    if (apiMode) {
+      const movimiento = movimientosTesoreria.find((m) => String(m.id) === String(movimientoId));
+      const cuenta = cuentasFinancieras.find((c) => String(c.id) === String(movimiento?.cuenta_id));
+      requireCuentaAccess('CONCILIAR', cuenta);
+      const siguienteEstado =
+        String(movimiento?.estado_conciliacion || 'POR_CONCILIAR').toUpperCase() === 'CONCILIADO'
+          ? 'POR_CONCILIAR'
+          : 'CONCILIADO';
+      const updated = await tesoreriaService.conciliarMovimientoTesoreria(movimientoId, siguienteEstado);
+      await onTransferenciaOConciliacionMutated();
+      return updated;
+    }
     const current = loadLedger();
     const movimiento = current.movimientos.find((m) => String(m.id) === String(movimientoId));
     const cuenta = current.cuentas.find((c) => String(c.id) === String(movimiento?.cuenta_id));
@@ -1033,20 +1193,31 @@ export const FinanzasProvider = ({ children }) => {
   };
 
   const calcularLiquidezAlcance = (sucursalId = null) => calcularLiquidez(
-    ledger.cuentas, sucursalId, totalesPendientes(cuentasCobrarPagar, sucursalId),
+    cuentasFinancieras, sucursalId, totalesPendientes(cuentasCobrarPagar, sucursalId),
   );
 
   const scopeSucursalId = isGlobalScope ? null : String(effectiveSucursalId ?? '');
-  const liquidez = useMemo(
-    () => calcularLiquidez(ledger.cuentas, scopeSucursalId, totalesPendientes(cuentasCobrarPagar, scopeSucursalId)),
-    [ledger.cuentas, cuentasCobrarPagar, scopeSucursalId],
-  );
+  const liquidez = useMemo(() => {
+    if (apiMode && liquidezQuery.data) {
+      return adaptLiquidezFromApi(liquidezQuery.data, cuentasFinancieras);
+    }
+    return calcularLiquidez(
+      cuentasFinancieras,
+      scopeSucursalId,
+      totalesPendientes(cuentasCobrarPagar, scopeSucursalId),
+    );
+  }, [apiMode, liquidezQuery.data, cuentasFinancieras, cuentasCobrarPagar, scopeSucursalId]);
 
   // ── Balance Inicial CRUD ────────────────────────────────────────────
-  const addBalanceInicial = (balanceData) => {
-    requireAccess('tesoreria_balance', 'CREAR', balanceData);
+  const addBalanceInicial = async (balanceData) => {
+    requireAccess('tesoreria', 'EDITAR_BALANCE_INICIAL', balanceData);
     if (!Number.isFinite(Number(balanceData.monto)) || Number(balanceData.monto) < 0) throw new Error('Monto inicial inválido.');
-    if (balancesIniciales.some(b => b.tipo === balanceData.tipo && String(b.sucursal_id) === String(balanceData.sucursal_id))) throw new Error('Ya existe un asiento inicial de este tipo en la sucursal.');
+    if (apiMode) {
+      const created = await tesoreriaService.createBalanceInicial(balanceData);
+      await onBalanceInicialMutated();
+      return created;
+    }
+    if (localBalancesIniciales.some(b => b.tipo === balanceData.tipo && String(b.sucursal_id) === String(balanceData.sucursal_id))) throw new Error('Ya existe un asiento inicial de este tipo en la sucursal.');
     const nuevoBalance = {
       ...balanceData,
       id: Date.now(),
@@ -1054,8 +1225,8 @@ export const FinanzasProvider = ({ children }) => {
       moneda: balanceData.moneda || 'PEN',
       monto: parseFloat(balanceData.monto) || 0
     };
-    const updated = [nuevoBalance, ...balancesIniciales];
-    setBalancesIniciales(updated);
+    const updated = [nuevoBalance, ...localBalancesIniciales];
+    setLocalBalancesIniciales(updated);
     save('ersoft_balances_iniciales', updated);
 
     logAuditAction({
@@ -1070,13 +1241,18 @@ export const FinanzasProvider = ({ children }) => {
     return nuevoBalance;
   };
 
-  const updateBalanceInicial = (id, data) => {
-    const current = balancesIniciales.find(row => row.id === id);
-    requireAccess('tesoreria_balance', 'EDITAR', current);
-    requireAccess('tesoreria_balance', 'EDITAR', { ...current, ...data });
+  const updateBalanceInicial = async (id, data) => {
+    const current = balancesIniciales.find(row => String(row.id) === String(id));
+    requireAccess('tesoreria', 'EDITAR_BALANCE_INICIAL', current);
+    requireAccess('tesoreria', 'EDITAR_BALANCE_INICIAL', { ...current, ...data });
+    if (apiMode) {
+      const updated = await tesoreriaService.updateBalanceInicial(id, data, { existing: current });
+      await onBalanceInicialMutated();
+      return updated;
+    }
     let prevItem = null;
     let nextItem = null;
-    const updated = balancesIniciales.map((b) => {
+    const updated = localBalancesIniciales.map((b) => {
       if (b.id === id) {
         prevItem = b;
         nextItem = { ...b, ...data, monto: data.monto !== undefined ? parseFloat(data.monto) : b.monto };
@@ -1084,7 +1260,7 @@ export const FinanzasProvider = ({ children }) => {
       }
       return b;
     });
-    setBalancesIniciales(updated);
+    setLocalBalancesIniciales(updated);
     save('ersoft_balances_iniciales', updated);
 
     if (prevItem && nextItem) {
@@ -1098,13 +1274,19 @@ export const FinanzasProvider = ({ children }) => {
         datosNuevos: nextItem
       });
     }
+    return nextItem;
   };
 
-  const deleteBalanceInicial = (id) => {
-    requireAccess('tesoreria_balance', 'EDITAR', balancesIniciales.find(row => row.id === id));
-    const itemToDelete = balancesIniciales.find((b) => b.id === id);
-    const updated = balancesIniciales.filter((b) => b.id !== id);
-    setBalancesIniciales(updated);
+  const deleteBalanceInicial = async (id) => {
+    const itemToDelete = balancesIniciales.find((b) => String(b.id) === String(id));
+    requireAccess('tesoreria', 'EDITAR_BALANCE_INICIAL', itemToDelete);
+    if (apiMode) {
+      const res = await tesoreriaService.deleteBalanceInicial(id);
+      await onBalanceInicialMutated();
+      return res;
+    }
+    const updated = localBalancesIniciales.filter((b) => b.id !== id);
+    setLocalBalancesIniciales(updated);
     save('ersoft_balances_iniciales', updated);
 
     if (itemToDelete) {
@@ -1117,13 +1299,46 @@ export const FinanzasProvider = ({ children }) => {
         datosPrevios: itemToDelete
       });
     }
+    return itemToDelete;
   };
 
   // ── Cuentas por Cobrar y Pagar CRUD y Abonos ─────────────────────────
-  const addCuenta = (cuentaData) => {
-    requireAccess(cuentaData.tipo === 'POR_PAGAR' ? 'tesoreria_cxp' : 'ventas_caja', 'CREAR', cuentaData);
+  const addCuenta = async (cuentaData) => {
+    requireAccess(
+      cuentaData.tipo === 'POR_PAGAR' ? 'tesoreria' : 'ventas_pos',
+      cuentaData.tipo === 'POR_PAGAR' ? 'CREAR_CXP' : 'VENDER_CREDITO',
+      cuentaData,
+    );
     const montoTotal = parseFloat(cuentaData.monto_total) || 0;
     const montoPagado = parseFloat(cuentaData.monto_pagado) || 0;
+
+    if (apiMode && cuentaData.tipo === 'POR_PAGAR') {
+      const created = await tesoreriaService.createCxP(cuentaData);
+      const primerAbono = Array.isArray(cuentaData.abonos) ? cuentaData.abonos[0] : null;
+      if (montoPagado > 0 && primerAbono) {
+        const destinoFondos = cuentaData.adelanto_destino_fondos || primerAbono.destino_fondos || 'CUENTA_FINANCIERA';
+        const cuentaFinId = cuentaData.adelanto_cuenta_financiera_id || primerAbono.cuenta_financiera_id || null;
+        const activeSession = destinoFondos === 'CAJA_ACTIVA'
+          ? getActiveCajaByBranch(cuentaData.sucursal_id || currentBranchId, user)
+          : null;
+        await tesoreriaService.registrarAbonoCuenta(
+          created.id,
+          {
+            metodo_pago_id: cuentaData.adelanto_metodo_pago_id || primerAbono.metodo_pago_id,
+            monto: montoPagado,
+            destino_fondos: destinoFondos,
+            cuenta_financiera_id: destinoFondos === 'CAJA_ACTIVA' ? null : cuentaFinId,
+            caja_sesion_id: destinoFondos === 'CAJA_ACTIVA' ? (activeSession?.id || null) : null,
+            referencia_documento: primerAbono.referencia || 'Pago adelantado inicial',
+            concepto: `Adelanto inicial CxP ${created.cliente_proveedor_nombre}`,
+          },
+          { terminalId: activeTerminal.terminal_id },
+        );
+      }
+      await onCxcCxpMutated();
+      return created;
+    }
+
     const saldoPendiente = Math.max(0, montoTotal - montoPagado);
     let estado = cuentaData.estado || 'PENDIENTE';
     if (saldoPendiente === 0) estado = 'PAGADO';
@@ -1197,8 +1412,8 @@ export const FinanzasProvider = ({ children }) => {
       abonos: abonosProcesados
     };
 
-    const updated = [nuevaCuenta, ...cuentasCobrarPagar];
-    setCuentasCobrarPagar(updated);
+    const updated = [nuevaCuenta, ...localCuentasCobrarPagar];
+    setLocalCuentasCobrarPagar(updated);
     save('ersoft_cuentas_cobrar_pagar', updated);
     if (ledgerResultado) commitLedger(ledgerResultado.state);
 
@@ -1221,7 +1436,7 @@ export const FinanzasProvider = ({ children }) => {
     if (!isScheduleChange) requireAccess('rendiciones_cxc_cxp', 'EDITAR', { ...current, ...data });
     let prevItem = null;
     let nextItem = null;
-    const updated = cuentasCobrarPagar.map((c) => {
+    const updated = localCuentasCobrarPagar.map((c) => {
       if (c.id === id) {
         prevItem = c;
         const total = data.monto_total !== undefined ? parseFloat(data.monto_total) : c.monto_total;
@@ -1238,7 +1453,7 @@ export const FinanzasProvider = ({ children }) => {
       }
       return c;
     });
-    setCuentasCobrarPagar(updated);
+    setLocalCuentasCobrarPagar(updated);
     save('ersoft_cuentas_cobrar_pagar', updated);
 
     if (prevItem && nextItem) {
@@ -1256,9 +1471,9 @@ export const FinanzasProvider = ({ children }) => {
 
   const deleteCuenta = (id) => {
     requireAccess('rendiciones_cxc_cxp', 'ANULAR', cuentasCobrarPagar.find(row => row.id === id));
-    const itemToDelete = cuentasCobrarPagar.find((c) => c.id === id);
-    const updated = cuentasCobrarPagar.filter((c) => c.id !== id);
-    setCuentasCobrarPagar(updated);
+    const itemToDelete = localCuentasCobrarPagar.find((c) => c.id === id);
+    const updated = localCuentasCobrarPagar.filter((c) => c.id !== id);
+    setLocalCuentasCobrarPagar(updated);
     save('ersoft_cuentas_cobrar_pagar', updated);
 
     if (itemToDelete) {
@@ -1277,11 +1492,56 @@ export const FinanzasProvider = ({ children }) => {
    * Registrar un abono a una cuenta por cobrar o por pagar.
    * Actualiza montos y estado automáticamente e inserta evento de auditoría.
    */
-  const registrarAbonoCuenta = (cuentaId, { monto, metodoPago = 'Efectivo', referencia = '', usuario = 'Usuario', cuentaFinancieraId = null, destinoFondos = null }) => {
-    const freshAccounts = load('ersoft_cuentas_cobrar_pagar', cuentasCobrarPagar);
+  const registrarAbonoCuenta = async (
+    cuentaId,
+    {
+      monto,
+      metodoPago = 'Efectivo',
+      metodoPagoId = null,
+      referencia = '',
+      usuario = 'Usuario',
+      cuentaFinancieraId = null,
+      destinoFondos = null,
+      cajaSesionId = null,
+    },
+  ) => {
+    if (apiMode) {
+      const current = cuentasCobrarPagar.find((c) => String(c.id) === String(cuentaId));
+      if (!current) throw new Error('La cuenta ya no existe.');
+      requireAccess(
+        'tesoreria',
+        current.tipo === 'POR_COBRAR' ? 'COBRAR_CXC' : 'PAGAR_CXP',
+        current,
+      );
+      const usaCaja = destinoFondos === 'CAJA_ACTIVA' || (metodoPago === 'Efectivo' && !cuentaFinancieraId);
+      const activeSession = usaCaja
+        ? (cajaSesionId ? { id: cajaSesionId } : getActiveCajaByBranch(current.sucursal_id, user))
+        : null;
+      const result = await tesoreriaService.registrarAbonoCuenta(
+        cuentaId,
+        {
+          metodo_pago_id: metodoPagoId,
+          monto,
+          destino_fondos: usaCaja ? 'CAJA_ACTIVA' : 'CUENTA_FINANCIERA',
+          cuenta_financiera_id: usaCaja ? null : cuentaFinancieraId,
+          caja_sesion_id: usaCaja ? (activeSession?.id || null) : null,
+          referencia_documento: referencia,
+          concepto: `${current.tipo === 'POR_COBRAR' ? 'Abono' : 'Pago'} ${current.cliente_proveedor_nombre} (${metodoPago})`,
+        },
+        { terminalId: activeTerminal.terminal_id },
+      );
+      await onCxcCxpMutated();
+      return result.cuenta || result;
+    }
+
+    const freshAccounts = load('ersoft_cuentas_cobrar_pagar', localCuentasCobrarPagar);
     const current = freshAccounts.find(c => c.id === cuentaId);
     if (!current) throw new Error('La cuenta ya no existe.');
-    requireAccess(current.tipo === 'POR_COBRAR' ? 'tesoreria_cxc' : 'tesoreria_cxp', 'EDITAR', current);
+    requireAccess(
+      'tesoreria',
+      current.tipo === 'POR_COBRAR' ? 'COBRAR_CXC' : 'PAGAR_CXP',
+      current,
+    );
     if (current.estado === 'ANULADO' || Number(current.saldo_pendiente) <= 0) throw new Error('La cuenta está pagada o anulada.');
     const abonoMonto = Math.round(Number(monto) * 100) / 100;
     if (abonoMonto > Number(current.saldo_pendiente)) throw new Error('El abono excede el saldo actualizado.');
@@ -1358,9 +1618,9 @@ export const FinanzasProvider = ({ children }) => {
       return c;
     });
 
-    setCuentasCobrarPagar(updated);
+    setLocalCuentasCobrarPagar(updated);
     save('ersoft_cuentas_cobrar_pagar', updated);
-    commitLedger(ledgerResultado.state);
+    if (ledgerResultado) commitLedger(ledgerResultado.state);
 
     if (prevCuenta && nextCuenta) {
       logAuditAction({
@@ -1379,8 +1639,8 @@ export const FinanzasProvider = ({ children }) => {
           saldo_pendiente: nextCuenta.saldo_pendiente,
           estado: nextCuenta.estado,
           metodo_pago: metodoPago,
-          cuenta_financiera: cuentaFin.nombre,
-          movimiento_tesoreria_id: ledgerResultado.movimiento.id
+          cuenta_financiera: cuentaFin?.nombre || 'Caja Activa',
+          movimiento_tesoreria_id: ledgerResultado?.movimiento?.id || null
         }
       });
     }
@@ -1392,8 +1652,13 @@ export const FinanzasProvider = ({ children }) => {
   /**
    * Crear nueva rendición con desglose automático de IGV 18% si tiene crédito fiscal (RN-02).
    */
-  const crearRendicion = (rendicionData) => {
-    requireAccess('tesoreria_gastos', 'CREAR', rendicionData);
+  const crearRendicion = async (rendicionData) => {
+    requireAccess('tesoreria', 'CREAR_RENDICION', rendicionData);
+    if (apiMode) {
+      const created = await tesoreriaService.createRendicion(rendicionData);
+      await onRendicionMutated();
+      return created;
+    }
     const monto = parseFloat(rendicionData.monto) || 0;
     const tieneCreditoFiscal = Boolean(rendicionData.tiene_credito_fiscal_igv);
 
@@ -1421,8 +1686,8 @@ export const FinanzasProvider = ({ children }) => {
       usuario_aprobador: null
     };
 
-    const updated = [nuevaRendicion, ...rendicionesGastos];
-    setRendicionesGastos(updated);
+    const updated = [nuevaRendicion, ...localRendicionesGastos];
+    setLocalRendicionesGastos(updated);
     save('ersoft_rendiciones_gastos', updated);
 
     logAuditAction({
@@ -1438,11 +1703,11 @@ export const FinanzasProvider = ({ children }) => {
   };
 
   const updateRendicion = (id, data) => {
-    requireAccess('tesoreria_gastos', 'EDITAR', rendicionesGastos.find(r => r.id === id));
+    requireAccess('tesoreria', 'CREAR_RENDICION', rendicionesGastos.find(r => r.id === id));
     let prevItem = null;
     let nextItem = null;
 
-    const updated = rendicionesGastos.map((r) => {
+    const updated = localRendicionesGastos.map((r) => {
       if (r.id === id) {
         prevItem = r;
         const monto = data.monto !== undefined ? parseFloat(data.monto) : r.monto;
@@ -1467,7 +1732,7 @@ export const FinanzasProvider = ({ children }) => {
       return r;
     });
 
-    setRendicionesGastos(updated);
+    setLocalRendicionesGastos(updated);
     save('ersoft_rendiciones_gastos', updated);
 
     if (prevItem && nextItem) {
@@ -1484,10 +1749,10 @@ export const FinanzasProvider = ({ children }) => {
   };
 
   const deleteRendicion = (id) => {
-    requireAccess('tesoreria_gastos', 'EDITAR', rendicionesGastos.find(r => r.id === id));
-    const itemToDelete = rendicionesGastos.find((r) => r.id === id);
-    const updated = rendicionesGastos.filter((r) => r.id !== id);
-    setRendicionesGastos(updated);
+    requireAccess('tesoreria', 'CREAR_RENDICION', rendicionesGastos.find(r => r.id === id));
+    const itemToDelete = localRendicionesGastos.find((r) => r.id === id);
+    const updated = localRendicionesGastos.filter((r) => r.id !== id);
+    setLocalRendicionesGastos(updated);
     save('ersoft_rendiciones_gastos', updated);
 
     if (itemToDelete) {
@@ -1506,11 +1771,41 @@ export const FinanzasProvider = ({ children }) => {
    * Aprobar o rechazar rendición de gastos operativos (RN-03, RN-04).
    * Si es aprobada, cuenta como gasto operativo deducible en el P&G.
    */
-  const aprobarRechazarRendicion = (rendicionId, nuevoEstado, motivo = '', usuarioAprobador = 'Administrador', { cuentaFinancieraId = null, destinoFondos = null, metodoPago = null } = {}) => {
-    const rendicionActual = rendicionesGastos.find(r => r.id === rendicionId);
-    requireAccess('tesoreria_gastos', 'APROBAR_RENDICION', rendicionActual);
+  const aprobarRechazarRendicion = async (
+    rendicionId,
+    nuevoEstado,
+    motivo = '',
+    usuarioAprobador = 'Administrador',
+    { cuentaFinancieraId = null, destinoFondos = null, metodoPago = null, metodoPagoId = null, cajaSesionId = null } = {},
+  ) => {
+    const rendicionActual = rendicionesGastos.find((r) => String(r.id) === String(rendicionId));
+    requireAccess('tesoreria', 'APROBAR_RENDICION', rendicionActual);
     if (!['APROBADO', 'RECHAZADO'].includes(nuevoEstado)) {
       throw new Error('El estado debe ser APROBADO o RECHAZADO');
+    }
+
+    if (apiMode) {
+      let resolved;
+      if (nuevoEstado === 'APROBADO') {
+        const esCaja = destinoFondos === 'CAJA_ACTIVA';
+        const activeSession = esCaja
+          ? (cajaSesionId ? { id: cajaSesionId } : getActiveCajaByBranch(rendicionActual?.sucursal_id, user))
+          : null;
+        resolved = await tesoreriaService.aprobarRendicion(
+          rendicionId,
+          {
+            destino_fondos: esCaja ? 'CAJA_ACTIVA' : 'CUENTA_FINANCIERA',
+            cuenta_financiera_id: esCaja ? null : cuentaFinancieraId,
+            caja_sesion_id: esCaja ? (activeSession?.id || null) : null,
+            metodo_pago_id: metodoPagoId,
+          },
+          { terminalId: activeTerminal.terminal_id },
+        );
+      } else {
+        resolved = await tesoreriaService.rechazarRendicion(rendicionId, motivo);
+      }
+      await onRendicionMutated();
+      return resolved;
     }
 
     // Desembolso opcional: Caja activa del turno (sin duplicar en movimientosTesoreria) o Cuenta Financiera.
@@ -1539,7 +1834,7 @@ export const FinanzasProvider = ({ children }) => {
     let prevItem = null;
     let nextItem = null;
 
-    const updated = rendicionesGastos.map((r) => {
+    const updated = localRendicionesGastos.map((r) => {
       if (r.id === rendicionId) {
         prevItem = { ...r };
         nextItem = {
@@ -1557,7 +1852,7 @@ export const FinanzasProvider = ({ children }) => {
       return r;
     });
 
-    setRendicionesGastos(updated);
+    setLocalRendicionesGastos(updated);
     save('ersoft_rendiciones_gastos', updated);
     if (ledgerResultado) commitLedger(ledgerResultado.state);
 
@@ -1650,21 +1945,26 @@ export const FinanzasProvider = ({ children }) => {
   };
 
   const refreshFinanzas = async () => {
-    setBalancesIniciales(load('ersoft_balances_iniciales', DEFAULT_BALANCES_INICIALES));
-    setCuentasCobrarPagar(load('ersoft_cuentas_cobrar_pagar', DEFAULT_CUENTAS_COBRAR_PAGAR));
-    setRendicionesGastos(load('ersoft_rendiciones_gastos', DEFAULT_RENDICIONES_GASTOS));
-    setLedger(loadLedger());
-
     if (apiMode && apiReady) {
       await Promise.all([
         canQueryCajaActiva ? cajaActivaQuery.refetch() : Promise.resolve(),
         canQueryCajaSesiones ? cajaSesionesContextQuery.refetch() : Promise.resolve(),
         canQueryVentas ? ventasContextQuery.refetch() : Promise.resolve(),
         cuentasCatalogoQuery.refetch(),
+        canQueryBalance ? balanceInicialQuery.refetch() : Promise.resolve(),
+        canQueryCuentasFin ? cuentasFinancierasQuery.refetch() : Promise.resolve(),
+        canQueryLiquidez ? liquidezQuery.refetch() : Promise.resolve(),
+        canQueryMovimientos ? movimientosTesoreriaQuery.refetch() : Promise.resolve(),
+        canQueryCxcCxp ? cuentasCobrarPagarQuery.refetch() : Promise.resolve(),
+        canQueryRendiciones ? rendicionesQuery.refetch() : Promise.resolve(),
       ]);
       return;
     }
 
+    setLocalBalancesIniciales(load('ersoft_balances_iniciales', DEFAULT_BALANCES_INICIALES));
+    setLocalCuentasCobrarPagar(load('ersoft_cuentas_cobrar_pagar', DEFAULT_CUENTAS_COBRAR_PAGAR));
+    setLocalRendicionesGastos(load('ersoft_rendiciones_gastos', DEFAULT_RENDICIONES_GASTOS));
+    setLedger(loadLedger());
     setLocalVentas(load('ersoft_comprobantes', []));
     setLocalCajaSesiones(load('ersoft_caja_sesiones', []));
   };
@@ -1717,9 +2017,9 @@ export const FinanzasProvider = ({ children }) => {
         aprobarRechazarRendicion,
 
         // Tesorería: cuentas financieras y Kardex de Tesorería (Etapa 5 + Catálogo real para POS/Caja)
-        cuentasFinancieras: ledger.cuentas,
+        cuentasFinancieras,
         cuentasFinancierasPos,
-        movimientosTesoreria: ledger.movimientos,
+        movimientosTesoreria,
         getCuentasDisponibles,
         getCuentasDisponiblesPos,
         crearCuentaFinanciera,

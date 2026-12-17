@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { FaCashRegister, FaUniversity, FaBoxes, FaEdit } from 'react-icons/fa';
 import { useDS } from '../../hooks/useDS';
 import { useAuth } from '../../context/AuthContext';
@@ -9,7 +9,8 @@ import Btn from '../ui/Btn';
 import Badge from '../ui/Badge';
 import Input from '../ui/Input';
 import EmptyState from '../ui/EmptyState';
-import { loadSucursales, formatPEN, todayISO } from './rendicionesUtils';
+import { useRendicionesSucursales } from '../../hooks/useTesoreriaQueries';
+import { formatPEN, todayISO } from './rendicionesUtils';
 
 const TIPOS = [
   { tipo: 'CAPITAL_CAJA', titulo: 'Capital Inicial en Caja', Icon: FaCashRegister, concepto: 'Capital inicial de apertura en caja' },
@@ -24,24 +25,33 @@ const BalanceTipoCard = ({ def, registros, sucursalId, puedeEditar }) => {
   const [editando, setEditando] = useState(false);
   const [valor, setValor] = useState('');
   const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
 
   const total = registros.reduce((s, r) => s + r.monto, 0);
   const principal = registros[0];
 
   const iniciarEdicion = () => { setValor(String(principal ? principal.monto : '')); setError(''); setEditando(true); };
 
-  const guardar = () => {
+  const guardar = async () => {
     const monto = parseFloat(valor);
     if (Number.isNaN(monto) || monto < 0) { setError('Ingresa un monto válido (≥ 0).'); return; }
-    if (principal) {
-      updateBalanceInicial(principal.id, { monto });
-    } else {
-      addBalanceInicial({
-        tipo: def.tipo, concepto: def.concepto, monto, sucursal_id: String(sucursalId),
-        fecha: todayISO(), referencia: 'Registro manual', usuario_registro: user?.name || 'Master',
-      });
+    setSaving(true);
+    setError('');
+    try {
+      if (principal) {
+        await updateBalanceInicial(principal.id, { monto });
+      } else {
+        await addBalanceInicial({
+          tipo: def.tipo, concepto: def.concepto, monto, sucursal_id: String(sucursalId),
+          fecha: todayISO(), referencia: 'Registro manual', usuario_registro: user?.name || 'Master',
+        });
+      }
+      setEditando(false);
+    } catch (err) {
+      setError(err?.message || 'No se pudo guardar el balance inicial.');
+    } finally {
+      setSaving(false);
     }
-    setEditando(false);
   };
 
   return (
@@ -59,8 +69,8 @@ const BalanceTipoCard = ({ def, registros, sucursalId, puedeEditar }) => {
           <Input type="number" min="0" step="0.01" size="sm" autoFocus value={valor}
             onChange={(e) => { setValor(e.target.value); setError(''); }} error={error} />
           <div className="flex gap-2">
-            <Btn size="sm" variant="secondary" fullWidth onClick={() => setEditando(false)}>Cancelar</Btn>
-            <Btn size="sm" fullWidth onClick={guardar}>Guardar</Btn>
+            <Btn size="sm" variant="secondary" fullWidth disabled={saving} onClick={() => setEditando(false)}>Cancelar</Btn>
+            <Btn size="sm" fullWidth disabled={saving} onClick={guardar}>{saving ? 'Guardando…' : 'Guardar'}</Btn>
           </div>
         </div>
       ) : (
@@ -84,8 +94,9 @@ const BalanceTipoCard = ({ def, registros, sucursalId, puedeEditar }) => {
 const BalanceInicialCard = ({ branchId = 'TODAS' }) => {
   const ds = useDS();
   const { balancesIniciales } = useFinanzas();
-  const { can, effectiveSucursalId } = usePermission();
-  const sucursales = useMemo(() => loadSucursales(), []);
+  const { can, isGlobalScope, effectiveSucursalId } = usePermission();
+  const { sucursales } = useRendicionesSucursales();
+  const puedeEditarBalance = Boolean(can('tesoreria', 'EDITAR_BALANCE_INICIAL') && isGlobalScope);
 
   const visibles = effectiveSucursalId
     ? sucursales.filter((s) => String(s.id) === String(effectiveSucursalId))
@@ -106,7 +117,7 @@ const BalanceInicialCard = ({ branchId = 'TODAS' }) => {
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {TIPOS.map((def) => (
               <BalanceTipoCard
-                key={def.tipo} def={def} sucursalId={suc.id} puedeEditar={can('tesoreria_balance', 'EDITAR')}
+                key={def.tipo} def={def} sucursalId={suc.id} puedeEditar={puedeEditarBalance}
                 registros={balancesIniciales.filter((b) => b.tipo === def.tipo && String(b.sucursal_id) === String(suc.id))}
               />
             ))}

@@ -13,8 +13,9 @@ import Input from '../ui/Input';
 import EmptyState from '../ui/EmptyState';
 import PaginationBar from '../ui/PaginationBar';
 import NuevaCxPModal from './NuevaCxPModal';
+import { useRendicionesSucursales } from '../../hooks/useTesoreriaQueries';
 import {
-  MODULO_RBAC, loadSucursales, formatPEN, estadoEfectivo, ESTADO_CUENTA_COLOR,
+  formatPEN, estadoEfectivo, ESTADO_CUENTA_COLOR,
   sucursalNombre, selectCls, cuentaOptionLabel, sugerirCuentaPorMetodo,
 } from './rendicionesUtils';
 
@@ -51,6 +52,7 @@ const AbonoModal = ({ cuenta, esCobro, cuentasFinancieras, metodosTesoreria, can
     sugerenciaInicial.esSugerida ? sugerenciaInicial.id : '',
   );
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   const selectedMetodoObj = metodosTesoreria.find((m) => String(m.id) === String(metodoId)) || null;
 
@@ -67,8 +69,9 @@ const AbonoModal = ({ cuenta, esCobro, cuentasFinancieras, metodosTesoreria, can
     setError('');
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submitting) return;
     if (!cuentaFinancieraId) { setError('Selecciona la cuenta financiera.'); return; }
     const valor = parseFloat(monto);
     if (!valor || valor <= 0) { setError('Ingresa un monto mayor a 0.'); return; }
@@ -84,13 +87,22 @@ const AbonoModal = ({ cuenta, esCobro, cuentasFinancieras, metodosTesoreria, can
       ? 'Efectivo'
       : (selectedMetodoObj?.nombre || 'Efectivo');
     const esCajaActiva = cuentaFinancieraId === 'CAJA_ACTIVA';
-    onConfirm({
-      monto: valor,
-      metodoPago: metodoNombre,
-      referencia: referencia.trim(),
-      cuentaFinancieraId: esCajaActiva ? null : cuentaFinancieraId,
-      destinoFondos: esCajaActiva ? 'CAJA_ACTIVA' : 'CUENTA_FINANCIERA',
-    });
+    setSubmitting(true);
+    setError('');
+    try {
+      await onConfirm({
+        monto: valor,
+        metodoPago: metodoNombre,
+        metodoPagoId: selectedMetodoObj?.id || null,
+        referencia: referencia.trim(),
+        cuentaFinancieraId: esCajaActiva ? null : cuentaFinancieraId,
+        destinoFondos: esCajaActiva ? 'CAJA_ACTIVA' : 'CUENTA_FINANCIERA',
+      });
+    } catch (err) {
+      setError(err?.message || 'No se pudo registrar el movimiento.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const mostrarIndicadorSugerida =
@@ -161,8 +173,10 @@ const AbonoModal = ({ cuenta, esCobro, cuentasFinancieras, metodosTesoreria, can
           />
 
           <div className="flex gap-3">
-            <Btn type="button" variant="secondary" fullWidth onClick={onClose}>Cancelar</Btn>
-            <Btn type="submit" fullWidth disabled={cuentasFinancieras.length === 0}>Confirmar</Btn>
+            <Btn type="button" variant="secondary" fullWidth disabled={submitting} onClick={onClose}>Cancelar</Btn>
+            <Btn type="submit" fullWidth disabled={submitting || (cuentasFinancieras.length === 0 && !selectedMetodoObj?.es_efectivo)}>
+              {submitting ? 'Procesando…' : 'Confirmar'}
+            </Btn>
           </div>
         </Card>
       </form>
@@ -182,10 +196,10 @@ const CuentasPanel = ({ tipo }) => {
     () => metodosPago.filter((m) => m.activo !== false && m.disponible_en_tesoreria !== false),
     [metodosPago],
   );
-  const canCambiarCuenta = can('cuentas_financieras', 'VER');
+  const canCambiarCuenta = can('tesoreria', 'VER_CUENTAS_BANCOS');
 
   const esCobro = tipo === 'POR_COBRAR';
-  const sucursales = useMemo(() => loadSucursales(), []);
+  const { sucursales } = useRendicionesSucursales();
   const [estadoFiltro, setEstadoFiltro] = useState('TODOS');
   const [sucursalFiltro, setSucursalFiltro] = useState(effectiveSucursalId ? String(effectiveSucursalId) : 'TODAS');
   const [abonoCuenta, setAbonoCuenta] = useState(null);
@@ -196,8 +210,8 @@ const CuentasPanel = ({ tipo }) => {
   const PAGE_SIZE = 25;
   const [currentPage, setCurrentPage] = useState(1);
 
-  const canAbonar = can(MODULO_RBAC, 'EDITAR');
-  const canCrearCxP = !esCobro && (can('cuentas_por_pagar_crear', 'CREAR') || can(MODULO_RBAC, 'CREAR'));
+  const canAbonar = esCobro ? can('tesoreria', 'COBRAR_CXC') : can('tesoreria', 'PAGAR_CXP');
+  const canCrearCxP = !esCobro && can('tesoreria', 'CREAR_CXP');
 
   const filas = useMemo(() => cuentasCobrarPagar
     .filter((c) => c.tipo === tipo)
@@ -213,14 +227,10 @@ const CuentasPanel = ({ tipo }) => {
 
   const totalSaldo = filas.filter((c) => c.estadoUI !== 'PAGADO').reduce((s, c) => s + c.saldo_pendiente, 0);
 
-  const handleConfirm = (datos) => {
-    try {
-      registrarAbonoCuenta(abonoCuenta.id, { ...datos, usuario: user?.name || 'Usuario' });
-      setAviso(`${esCobro ? 'Abono' : 'Pago'} de ${formatPEN(datos.monto)} registrado correctamente.`);
-      setAbonoCuenta(null);
-    } catch (err) {
-      setAviso(err.message);
-    }
+  const handleConfirm = async (datos) => {
+    await registrarAbonoCuenta(abonoCuenta.id, { ...datos, usuario: user?.name || 'Usuario' });
+    setAviso(`${esCobro ? 'Abono' : 'Pago'} de ${formatPEN(datos.monto)} registrado correctamente.`);
+    setAbonoCuenta(null);
   };
 
   const th = `px-4 py-3 text-xs font-semibold uppercase tracking-wider text-left ${ds.muted}`;

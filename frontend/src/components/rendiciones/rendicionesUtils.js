@@ -1,6 +1,6 @@
 // Helpers compartidos del módulo Rendiciones / CxC / CxP / Balance Inicial
 
-export const MODULO_RBAC = 'rendiciones_cxc_cxp';
+export const MODULO_RBAC = 'tesoreria';
 
 const DEFAULT_SUCURSALES = [
   { id: '1', nombre: 'Sede Principal', encargado: 'Alexander Lee' },
@@ -8,7 +8,7 @@ const DEFAULT_SUCURSALES = [
   { id: '3', nombre: 'Sede Sur', encargado: 'Maria Gomez' },
 ];
 
-/** Lee las sucursales configuradas en Empresa (localStorage) con fallback a las de ejemplo. */
+/** Fallback offline: lee las sucursales desde localStorage o datos de ejemplo. */
 export const loadSucursales = () => {
   try {
     const saved = JSON.parse(localStorage.getItem('ersoft_sucursales'));
@@ -52,6 +52,9 @@ export const CATEGORIAS_GASTO = [
   { value: 'LUZ_AGUA', label: 'Luz / Agua' },
   { value: 'FLETE_TRANSPORTE', label: 'Flete / Transporte' },
   { value: 'INSUMOS_TIENDA', label: 'Insumos de tienda' },
+  { value: 'PLANILLA', label: 'Planilla' },
+  { value: 'MARKETING', label: 'Marketing' },
+  { value: 'IMPUESTOS', label: 'Impuestos' },
   { value: 'OTROS', label: 'Otros' },
 ];
 

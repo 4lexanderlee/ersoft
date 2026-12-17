@@ -18,6 +18,11 @@ export const POS_STALE_TIMES = {
   cajaActiva: 30 * 1000,
 };
 
+export const TESORERIA_STALE_TIMES = {
+  MAESTROS: 5 * 60 * 1000,        // 5 min: proveedores, balance inicial, cuentas financieras
+  OPERATIVOS: 60 * 1000,          // 1 min: liquidez, movimientos, CxC/CxP, rendiciones
+};
+
 export const iamKeys = {
   me: () => ['auth', 'me'],
 
@@ -74,6 +79,30 @@ export const posKeys = {
   ventasAll: () => ['ventas'],
   ventasList: (params = {}) => ['ventas', 'list', params],
   ventaDetail: (id) => ['ventas', 'detail', String(id ?? '')],
+};
+
+export const tesoreriaKeys = {
+  proveedoresAll: () => ['proveedores'],
+  proveedoresList: (params = {}) => ['proveedores', 'list', params],
+
+  balanceInicial: (filters) =>
+    filters ? ['tesoreria', 'balance-inicial', filters] : ['tesoreria', 'balance-inicial'],
+
+  cuentasFinancieras: (filters) =>
+    filters ? ['tesoreria', 'cuentas', filters] : ['tesoreria', 'cuentas'],
+
+  liquidez: (filters) =>
+    filters ? ['tesoreria', 'liquidez', filters] : ['tesoreria', 'liquidez'],
+
+  movimientosAll: () => ['tesoreria', 'movimientos'],
+  movimientosList: (params = {}) => ['tesoreria', 'movimientos', 'list', params],
+
+  cuentasCobrarPagarAll: () => ['tesoreria', 'cxc-cxp'],
+  cuentasCobrarPagarList: (params = {}) => ['tesoreria', 'cxc-cxp', 'list', params],
+  cuentaCobrarPagarDetail: (id) => ['tesoreria', 'cxc-cxp', 'detail', String(id ?? '')],
+
+  rendicionesAll: () => ['tesoreria', 'rendiciones'],
+  rendicionesList: (params = {}) => ['tesoreria', 'rendiciones', 'list', params],
 };
 
 export const queryClient = new QueryClient({

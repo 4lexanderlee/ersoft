@@ -17,6 +17,9 @@ from app.modules.catalogo.router import router as catalogo_router
 from app.modules.iam_empresa.router import router as iam_empresa_router
 from app.modules.logistica.router import router as logistica_router
 from app.modules.pos_ventas.router import router as pos_ventas_router
+from app.modules.rendiciones_tesoreria.router import (
+    router as rendiciones_tesoreria_router,
+)
 
 
 @asynccontextmanager
@@ -92,4 +95,5 @@ api_v1_router.include_router(iam_empresa_router)
 api_v1_router.include_router(catalogo_router)
 api_v1_router.include_router(logistica_router)
 api_v1_router.include_router(pos_ventas_router)
+api_v1_router.include_router(rendiciones_tesoreria_router)
 app.include_router(api_v1_router)

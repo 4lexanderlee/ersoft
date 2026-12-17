@@ -6,7 +6,8 @@ import Card from '../ui/Card';
 import Btn from '../ui/Btn';
 import Input from '../ui/Input';
 import { round2 } from '../../utils/treasuryLedger';
-import { loadSucursales, selectCls, formatMoneda, cuentaOptionLabel, alcanceLabel } from './rendicionesUtils';
+import { useRendicionesSucursales } from '../../hooks/useTesoreriaQueries';
+import { selectCls, formatMoneda, cuentaOptionLabel, alcanceLabel } from './rendicionesUtils';
 
 const SaldoPreview = ({ titulo, cuenta, delta, sucursales }) => {
   const ds = useDS();
@@ -32,7 +33,7 @@ const TransferenciaInternaModal = ({ onClose, onSuccess }) => {
   const ds = useDS();
   const { isGlobalScope, effectiveSucursalId } = usePermission();
   const { cuentasFinancieras, registrarTransferenciaInterna } = useFinanzas();
-  const sucursales = useMemo(() => loadSucursales(), []);
+  const { sucursales } = useRendicionesSucursales();
 
   const cuentasOperables = useMemo(() => cuentasFinancieras.filter((c) => c.activa
     && (isGlobalScope || (!c.es_corporativa && String(c.sucursal_id) === String(effectiveSucursalId)))),
@@ -44,23 +45,29 @@ const TransferenciaInternaModal = ({ onClose, onSuccess }) => {
   const [concepto, setConcepto] = useState('');
   const [referencia, setReferencia] = useState('');
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   const origen = cuentasOperables.find((c) => c.id === origenId);
   const destino = cuentasOperables.find((c) => c.id === destinoId);
   const importe = Number(monto) > 0 ? round2(monto) : 0;
   const destinos = cuentasOperables.filter((c) => c.id !== origenId && (!origen || c.moneda === origen.moneda));
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
+    setError('');
     try {
-      const res = registrarTransferenciaInterna({
+      const res = await registrarTransferenciaInterna({
         cuenta_origen_id: origenId, cuenta_destino_id: destinoId,
         monto: importe, concepto: concepto.trim(), referencia: referencia.trim(),
       });
-      onSuccess?.(`Transferencia ${res.transferencia_ref_id} registrada: ${formatMoneda(importe, origen.moneda)} de ${origen.nombre} a ${destino.nombre}.`);
+      onSuccess?.(`Transferencia ${res?.transferencia_ref_id || ''} registrada: ${formatMoneda(importe, origen.moneda)} de ${origen.nombre} a ${destino.nombre}.`);
       onClose();
     } catch (err) {
-      setError(err.message);
+      setError(err?.message || 'No se pudo completar la transferencia interna.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -104,8 +111,10 @@ const TransferenciaInternaModal = ({ onClose, onSuccess }) => {
           <Input label="Referencia (opcional)" value={referencia} onChange={(e) => setReferencia(e.target.value)} placeholder="N° de operación / voucher" />
 
           <div className="flex gap-3">
-            <Btn type="button" variant="secondary" fullWidth onClick={onClose}>Cancelar</Btn>
-            <Btn type="submit" fullWidth disabled={!origen || !destino || importe <= 0}>Confirmar transferencia</Btn>
+            <Btn type="button" variant="secondary" fullWidth disabled={submitting} onClick={onClose}>Cancelar</Btn>
+            <Btn type="submit" fullWidth disabled={submitting || !origen || !destino || importe <= 0}>
+              {submitting ? 'Procesando…' : 'Confirmar transferencia'}
+            </Btn>
           </div>
         </Card>
       </form>

@@ -9,8 +9,9 @@ import Input from '../ui/Input';
 import EmptyState from '../ui/EmptyState';
 import PaginationBar from '../ui/PaginationBar';
 import { TIPOS_MOVIMIENTO, ESTADOS_CONCILIACION } from '../../utils/treasuryLedger';
+import { useRendicionesSucursales } from '../../hooks/useTesoreriaQueries';
 import {
-  loadSucursales, selectCls, formatMoneda, alcanceLabel, formatFechaHora,
+  selectCls, formatMoneda, alcanceLabel, formatFechaHora,
   TIPO_MOVIMIENTO_LABEL, TIPO_MOVIMIENTO_COLOR, CONCILIACION_COLOR,
 } from './rendicionesUtils';
 
@@ -21,7 +22,7 @@ const KardexTesoreriaPanel = () => {
   const ds = useDS();
   const { can, isGlobalScope, effectiveSucursalId } = usePermission();
   const { movimientosTesoreria, cuentasFinancieras, toggleConciliacionMovimiento } = useFinanzas();
-  const sucursales = useMemo(() => loadSucursales(), []);
+  const { sucursales } = useRendicionesSucursales();
 
   const [cuentaFiltro, setCuentaFiltro] = useState('TODAS');
   const [sucursalFiltro, setSucursalFiltro] = useState(isGlobalScope ? 'TODAS' : String(effectiveSucursalId ?? ''));
@@ -31,8 +32,9 @@ const KardexTesoreriaPanel = () => {
   const [hasta, setHasta] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
   const [error, setError] = useState('');
+  const [conciliatingId, setConciliatingId] = useState(null);
 
-  const canConciliar = can('cuentas_financieras', 'CONCILIAR');
+  const canConciliar = can('tesoreria', 'CONCILIAR_MOVIMIENTOS');
   const cuentasPorId = useMemo(() => Object.fromEntries(cuentasFinancieras.map((c) => [c.id, c])), [cuentasFinancieras]);
 
   const cuentasVisibles = useMemo(() => cuentasFinancieras
@@ -56,8 +58,17 @@ const KardexTesoreriaPanel = () => {
 
   const onFilter = (setter) => (e) => { setter(e.target.value); setCurrentPage(1); };
 
-  const conciliar = (m) => {
-    try { toggleConciliacionMovimiento(m.id); setError(''); } catch (err) { setError(err.message); }
+  const conciliar = async (m) => {
+    if (conciliatingId) return;
+    setConciliatingId(m.id);
+    setError('');
+    try {
+      await toggleConciliacionMovimiento(m.id);
+    } catch (err) {
+      setError(err?.message || 'No se pudo actualizar la conciliación.');
+    } finally {
+      setConciliatingId(null);
+    }
   };
 
   const th = `px-3 py-3 text-xs font-semibold uppercase tracking-wider text-left ${ds.muted}`;
@@ -146,7 +157,7 @@ const KardexTesoreriaPanel = () => {
                     <td className={td}>{m.usuario_nombre}</td>
                     <td className={td}>
                       {canConciliar ? (
-                        <button type="button" onClick={() => conciliar(m)} title="Alternar estado de conciliación" className="cursor-pointer">
+                        <button type="button" disabled={conciliatingId === m.id} onClick={() => conciliar(m)} title="Alternar estado de conciliación" className="cursor-pointer disabled:opacity-50">
                           <Badge color={CONCILIACION_COLOR[m.estado_conciliacion]} dot>{m.estado_conciliacion.replace('_', ' ')}</Badge>
                         </button>
                       ) : (

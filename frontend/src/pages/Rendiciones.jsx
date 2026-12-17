@@ -14,15 +14,21 @@ import BalanceInicialCard from '../components/rendiciones/BalanceInicialCard';
 import EstadoResultadosPanel from '../components/rendiciones/EstadoResultadosPanel';
 import CuentasFinancierasPanel from '../components/rendiciones/CuentasFinancierasPanel';
 import KardexTesoreriaPanel from '../components/rendiciones/KardexTesoreriaPanel';
-import { MODULO_RBAC, formatPEN } from '../components/rendiciones/rendicionesUtils';
+import { useSucursalesQuery } from '../hooks/useIamQueries';
+import { formatPEN } from '../components/rendiciones/rendicionesUtils';
 
 const TABS = [
-  { key: 'cxc', path: 'cuentas-por-cobrar', label: 'Cuentas por Cobrar (CxC)', module: 'tesoreria_cxc' },
-  { key: 'cxp', path: 'cuentas-por-pagar', label: 'Cuentas por Pagar (CxP)', module: 'tesoreria_cxp' },
-  { key: 'gastos', path: 'rendiciones-gasto', label: 'Rendiciones de Gasto', module: 'tesoreria_gastos' },
-  { key: 'balance', path: 'balance-inicial', label: 'Balance Inicial', module: 'tesoreria_balance' },
-  { key: 'cuentas', path: 'cuentas-y-bancos', label: 'Cuentas y Bancos', module: 'cuentas_financieras' },
-  { key: 'pnl', path: 'estado-resultados', label: 'Estado de Resultados (P&L)', module: 'estado_resultados' },
+  { key: 'cxc', path: 'cuentas-por-cobrar', label: 'Cuentas por Cobrar (CxC)', canAccess: (can) => can('tesoreria', 'VER_CXC') },
+  { key: 'cxp', path: 'cuentas-por-pagar', label: 'Cuentas por Pagar (CxP)', canAccess: (can) => can('tesoreria', 'VER_CXP') },
+  {
+    key: 'gastos',
+    path: 'rendiciones-gasto',
+    label: 'Rendiciones de Gasto',
+    canAccess: (can) => can('tesoreria', 'CREAR_RENDICION') || can('tesoreria', 'APROBAR_RENDICION'),
+  },
+  { key: 'balance', path: 'balance-inicial', label: 'Balance Inicial', canAccess: (can) => can('tesoreria', 'VER_BALANCE_INICIAL') },
+  { key: 'cuentas', path: 'cuentas-y-bancos', label: 'Cuentas y Bancos', canAccess: (can) => can('tesoreria', 'VER_CUENTAS_BANCOS') },
+  { key: 'pnl', path: 'estado-resultados', label: 'Estado de Resultados (P&L)', canAccess: (can) => can('tesoreria', 'VER_PL') },
 ];
 
 const SECCION_TO_TAB = {
@@ -85,6 +91,7 @@ const Rendiciones = () => {
   const { seccion } = useParams();
   const { can, effectiveSucursalId } = usePermission();
   const { calcularResumenFinanzas, rendicionesGastos, refreshFinanzas, liquidezDetalle } = useFinanzas();
+  const sucursalesQuery = useSucursalesQuery();
 
   const activeTab = SECCION_TO_TAB[seccion] || 'cxc';
 
@@ -99,7 +106,14 @@ const Rendiciones = () => {
     navigate(`/tesoreria/${slug}`);
   };
 
-  if (!can(MODULO_RBAC, 'VER') && !can('tesoreria_cxc', 'VER') && !can('tesoreria_cxp', 'VER') && !can('estado_resultados', 'VER') && !can('cuentas_financieras', 'VER')) {
+  const canVerCxc = can('tesoreria', 'VER_CXC');
+  const canVerCxp = can('tesoreria', 'VER_CXP');
+  const canVerGastos = can('tesoreria', 'CREAR_RENDICION') || can('tesoreria', 'APROBAR_RENDICION');
+  const canVerBalance = can('tesoreria', 'VER_BALANCE_INICIAL');
+  const canVerCuentas = can('tesoreria', 'VER_CUENTAS_BANCOS');
+  const canVerPl = can('tesoreria', 'VER_PL');
+
+  if (!canVerCxc && !canVerCxp && !canVerGastos && !canVerBalance && !canVerCuentas && !canVerPl) {
     return (
       <div className={`flex flex-col flex-1 -m-6 ${ds.pageBg}`}>
         <PageHeader onBack={() => navigate('/principal')} />
@@ -113,30 +127,37 @@ const Rendiciones = () => {
     r.estado === 'PENDIENTE_APROBACION' && (!effectiveSucursalId || String(r.sucursal_id) === String(effectiveSucursalId)));
   const montoPendiente = pendientes.reduce((s, r) => s + r.monto, 0);
 
-  const allowedTabs = TABS.filter(t => can(t.module, 'VER'));
-  const currentTab = allowedTabs.some(t => t.key === activeTab) ? activeTab : (allowedTabs[0]?.key || 'cxc');
+  const allowedTabs = TABS.filter((t) => t.canAccess(can));
+  const currentTab = allowedTabs.some((t) => t.key === activeTab) ? activeTab : (allowedTabs[0]?.key || 'cxc');
+
+  const handleRefresh = async () => {
+    await Promise.all([
+      refreshFinanzas(),
+      sucursalesQuery.refetch ? sucursalesQuery.refetch() : Promise.resolve(),
+    ]);
+  };
 
   return (
     <div className={`flex flex-col flex-1 -m-6 relative overflow-hidden ${ds.pageBg}`}>
       <PageHeader
         onBack={() => navigate('/principal')}
-        right={<RefreshButton onRefresh={refreshFinanzas} />}
+        right={<RefreshButton onRefresh={handleRefresh} />}
       />
 
       <div className="flex-1 overflow-y-auto">
         {/* KPIs */}
         <div className="grid grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 gap-4 p-6 pb-2">
-          {can('cuentas_financieras', 'VER') && <LiquidezCard detalle={liquidezDetalle} formatPEN={formatPEN} />}
-          {can('tesoreria_cxc', 'VER') && (
+          {canVerCuentas && <LiquidezCard detalle={liquidezDetalle} formatPEN={formatPEN} />}
+          {canVerCxc && (
             <Kpi label="Total por cobrar" value={formatPEN(resumen.totalPorCobrar)} tone="text-green-500" hint="Saldo pendiente de clientes" />
           )}
-          {can('tesoreria_cxp', 'VER') && (
+          {canVerCxp && (
             <Kpi label="Total por pagar" value={formatPEN(resumen.totalPorPagar)} tone="text-red-400" hint="Saldo pendiente a proveedores" />
           )}
-          {can('tesoreria_gastos', 'VER') && (
+          {canVerGastos && (
             <Kpi label="Rendiciones pendientes" value={String(pendientes.length)} hint={`${formatPEN(montoPendiente)} por aprobar`} />
           )}
-          {can('tesoreria_balance', 'VER') && (
+          {canVerBalance && (
             <Kpi label="Patrimonio base" value={formatPEN(resumen.totalPatrimonioInicial)} hint="Balance inicial (no es venta · RN-01)" />
           )}
         </div>

@@ -13,8 +13,9 @@ import Input from '../ui/Input';
 import EmptyState from '../ui/EmptyState';
 import PaginationBar from '../ui/PaginationBar';
 import GastoRendicionModal from './GastoRendicionModal';
+import { useRendicionesSucursales } from '../../hooks/useTesoreriaQueries';
 import {
-  loadSucursales, formatPEN, labelCategoria, sucursalNombre,
+  formatPEN, labelCategoria, sucursalNombre,
   ESTADO_RENDICION_COLOR, selectCls, cuentaOptionLabel, sugerirCuentaPorMetodo,
 } from './rendicionesUtils';
 
@@ -27,7 +28,7 @@ const RendicionesGastoPanel = ({ hideCreate = false, branchId = 'TODAS' }) => {
   const { metodosPago } = useEmpresa();
   const { can, effectiveSucursalId } = usePermission();
   const { rendicionesGastos, aprobarRechazarRendicion, getCuentasDisponibles } = useFinanzas();
-  const sucursales = useMemo(() => loadSucursales(), []);
+  const { sucursales } = useRendicionesSucursales();
   const metodosTesoreria = useMemo(
     () => metodosPago.filter((m) => m.activo !== false && m.disponible_en_tesoreria !== false),
     [metodosPago],
@@ -41,6 +42,7 @@ const RendicionesGastoPanel = ({ hideCreate = false, branchId = 'TODAS' }) => {
   const [cuentaDesembolsoId, setCuentaDesembolsoId] = useState('');
   const [cuentaSugeridaId, setCuentaSugeridaId] = useState('');
   const [aprobarError, setAprobarError] = useState('');
+  const [procesando, setProcesando] = useState(false);
   const [motivo, setMotivo] = useState('');
   const [motivoError, setMotivoError] = useState('');
 
@@ -48,8 +50,8 @@ const RendicionesGastoPanel = ({ hideCreate = false, branchId = 'TODAS' }) => {
   const PAGE_SIZE = 25;
   const [currentPage, setCurrentPage] = useState(1);
 
-  const canCrear = can('tesoreria_gastos', 'CREAR');
-  const canAprobar = can('tesoreria_gastos', 'APROBAR_RENDICION');
+  const canCrear = can('tesoreria', 'CREAR_RENDICION');
+  const canAprobar = can('tesoreria', 'APROBAR_RENDICION');
 
   const filas = useMemo(() => rendicionesGastos
     .filter((r) => !effectiveSucursalId || String(r.sucursal_id) === String(effectiveSucursalId))
@@ -104,8 +106,8 @@ const RendicionesGastoPanel = ({ hideCreate = false, branchId = 'TODAS' }) => {
     setAprobarError('');
   };
 
-  const confirmarAprobacion = () => {
-    if (!canAprobar || !aprobando) return;
+  const confirmarAprobacion = async () => {
+    if (!canAprobar || !aprobando || procesando) return;
     const metodoObj = metodosTesoreria.find((m) => String(m.id) === String(metodoDesembolsoId)) || null;
     const metodoNombre = metodoObj?.es_efectivo ? 'Efectivo' : (metodoObj?.nombre || '');
     const esCajaActiva = cuentaDesembolsoId === 'CAJA_ACTIVA';
@@ -113,23 +115,40 @@ const RendicionesGastoPanel = ({ hideCreate = false, branchId = 'TODAS' }) => {
       setAprobarError('Selecciona la cuenta de la que se desembolsa el gasto.');
       return;
     }
+    setProcesando(true);
+    setAprobarError('');
     try {
-      aprobarRechazarRendicion(aprobando.id, 'APROBADO', '', user?.name || 'Administrador', {
+      await aprobarRechazarRendicion(aprobando.id, 'APROBADO', '', user?.name || 'Administrador', {
         cuentaFinancieraId: esCajaActiva ? null : (cuentaDesembolsoId || null),
         destinoFondos: esCajaActiva ? 'CAJA_ACTIVA' : (cuentaDesembolsoId ? 'CUENTA_FINANCIERA' : null),
         metodoPago: metodoNombre,
+        metodoPagoId: metodoObj?.id || null,
       });
       setAprobando(null);
     } catch (err) {
-      setAprobarError(err.message);
+      setAprobarError(err?.message || 'No se pudo aprobar la rendición.');
+    } finally {
+      setProcesando(false);
     }
   };
 
-  const confirmarRechazo = () => {
-    if (!canAprobar) return;
-    if (!motivo.trim()) { setMotivoError('Indica el motivo del rechazo.'); return; }
-    aprobarRechazarRendicion(rechazando.id, 'RECHAZADO', motivo.trim(), user?.name || 'Administrador');
-    setRechazando(null); setMotivo(''); setMotivoError('');
+  const confirmarRechazo = async () => {
+    if (!canAprobar || !rechazando || procesando) return;
+    if (motivo.trim().length < 5) {
+      setMotivoError('Indica el motivo del rechazo (mínimo 5 caracteres).');
+      return;
+    }
+    setProcesando(true);
+    setMotivoError('');
+    try {
+      await aprobarRechazarRendicion(rechazando.id, 'RECHAZADO', motivo.trim(), user?.name || 'Administrador');
+      setRechazando(null);
+      setMotivo('');
+    } catch (err) {
+      setMotivoError(err?.message || 'No se pudo rechazar la rendición.');
+    } finally {
+      setProcesando(false);
+    }
   };
 
   const th = `px-4 py-3 text-xs font-semibold uppercase tracking-wider text-left ${ds.muted}`;
@@ -263,8 +282,8 @@ const RendicionesGastoPanel = ({ hideCreate = false, branchId = 'TODAS' }) => {
               <p className="text-xs text-amber-500">No hay cuentas financieras activas en esta sucursal: se aprobará sin descontar saldo.</p>
             )}
             <div className="flex gap-3">
-              <Btn variant="secondary" fullWidth onClick={() => setAprobando(null)}>Cancelar</Btn>
-              <Btn fullWidth onClick={confirmarAprobacion}>Aprobar</Btn>
+              <Btn variant="secondary" fullWidth disabled={procesando} onClick={() => setAprobando(null)}>Cancelar</Btn>
+              <Btn fullWidth disabled={procesando} onClick={confirmarAprobacion}>{procesando ? 'Aprobando…' : 'Aprobar'}</Btn>
             </div>
           </Card>
         </div>
@@ -280,8 +299,8 @@ const RendicionesGastoPanel = ({ hideCreate = false, branchId = 'TODAS' }) => {
             <Input as="textarea" rows={3} label="Motivo del rechazo" value={motivo} autoFocus
               onChange={(e) => { setMotivo(e.target.value); setMotivoError(''); }} error={motivoError} />
             <div className="flex gap-3">
-              <Btn variant="secondary" fullWidth onClick={() => setRechazando(null)}>Cancelar</Btn>
-              <Btn variant="danger" fullWidth onClick={confirmarRechazo}>Rechazar</Btn>
+              <Btn variant="secondary" fullWidth disabled={procesando} onClick={() => setRechazando(null)}>Cancelar</Btn>
+              <Btn variant="danger" fullWidth disabled={procesando} onClick={confirmarRechazo}>{procesando ? 'Rechazando…' : 'Rechazar'}</Btn>
             </div>
           </Card>
         </div>

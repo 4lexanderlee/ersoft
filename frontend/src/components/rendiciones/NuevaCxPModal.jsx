@@ -4,12 +4,23 @@ import { useDS } from '../../hooks/useDS';
 import { useAuth } from '../../context/AuthContext';
 import { useEmpresa } from '../../context/EmpresaContext';
 import { useFinanzas } from '../../context/FinanzasContext';
+import { useTiposDocumentoQuery } from '../../hooks/useIamQueries';
+import { useProveedoresQuery, useRendicionesSucursales, useTesoreriaInvalidation } from '../../hooks/useTesoreriaQueries';
+import { isApiEnabled } from '../../services/apiClient';
+import tesoreriaService from '../../services/tesoreriaService';
 import { resolveAccountForPaymentMethod } from '../../utils/treasuryLedger';
 import Card from '../ui/Card';
 import Btn from '../ui/Btn';
 import Input from '../ui/Input';
 import { validateDocNumber, sanitizeDocNumber } from '../../utils/clientValidations';
-import { loadSucursales, formatPEN, selectCls, cuentaOptionLabel, sugerirCuentaPorMetodo } from './rendicionesUtils';
+import { formatPEN, selectCls, cuentaOptionLabel, sugerirCuentaPorMetodo } from './rendicionesUtils';
+
+const FALLBACK_TIPOS_DOC = [
+  { codigo: 'RUC', nombre: 'RUC (11 dígitos)' },
+  { codigo: 'DNI', nombre: 'DNI (8 dígitos)' },
+  { codigo: 'CE', nombre: 'Carnet Extranjería (9 dígitos)' },
+  { codigo: 'PASAPORTE', nombre: 'Pasaporte' },
+];
 
 const NuevaCxPModal = ({ isOpen, onClose, onSuccess, branchId = 'TODAS' }) => {
   const ds = useDS();
@@ -17,7 +28,27 @@ const NuevaCxPModal = ({ isOpen, onClose, onSuccess, branchId = 'TODAS' }) => {
   const { metodosPago } = useEmpresa();
   const { can, isGlobalScope, effectiveSucursalId } = usePermission();
   const { addCuenta, getCuentasDisponibles } = useFinanzas();
-  const sucursales = useMemo(() => loadSucursales(), []);
+  const { sucursales } = useRendicionesSucursales();
+  const apiMode = isApiEnabled();
+  const tiposDocQuery = useTiposDocumentoQuery({ enabled: isOpen });
+  const proveedoresQuery = useProveedoresQuery(
+    { activo: true, limit: 100, offset: 0 },
+    { enabled: isOpen && apiMode },
+  );
+  const { onProveedoresMutated } = useTesoreriaInvalidation();
+
+  const tiposDocumento = useMemo(() => {
+    const raw = Array.isArray(tiposDocQuery.data) && tiposDocQuery.data.length > 0
+      ? tiposDocQuery.data
+      : FALLBACK_TIPOS_DOC;
+    return raw.filter((d) => String(d.codigo || '').trim().toUpperCase() !== 'RUS');
+  }, [tiposDocQuery.data]);
+
+  const proveedores = useMemo(
+    () => (Array.isArray(proveedoresQuery.data?.items) ? proveedoresQuery.data.items : []),
+    [proveedoresQuery.data],
+  );
+
   const metodosTesoreria = useMemo(
     () => metodosPago.filter((m) => m.activo !== false && m.disponible_en_tesoreria !== false),
     [metodosPago],
@@ -26,9 +57,13 @@ const NuevaCxPModal = ({ isOpen, onClose, onSuccess, branchId = 'TODAS' }) => {
   const [todayStr] = useState(() => new Date().toISOString().split('T')[0]);
   const [in30Days] = useState(() => new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]);
 
+  const [proveedorId, setProveedorId] = useState('');
   const [tipoDoc, setTipoDoc] = useState('RUC');
   const [numDoc, setNumDoc] = useState('');
   const [proveedorNombre, setProveedorNombre] = useState('');
+  const [creatingProveedor, setCreatingProveedor] = useState(false);
+  const [proveedorAviso, setProveedorAviso] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const [comprobanteRef, setComprobanteRef] = useState('');
   const [concepto, setConcepto] = useState('');
   const [sucursalId, setSucursalId] = useState(String(effectiveSucursalId ?? (branchId !== 'TODAS' ? branchId : sucursales[0]?.id || '1')));
@@ -65,9 +100,56 @@ const NuevaCxPModal = ({ isOpen, onClose, onSuccess, branchId = 'TODAS' }) => {
 
   if (!isOpen) return null;
 
-  const handleSubmit = (e) => {
+  const handleSelectProveedor = (selectedId) => {
+    setProveedorId(selectedId);
+    setProveedorAviso('');
+    const found = proveedores.find((p) => String(p.id) === String(selectedId));
+    if (found) {
+      setTipoDoc(found.tipo_documento_codigo || 'RUC');
+      setNumDoc(found.numero_documento || '');
+      setProveedorNombre(found.razon_social || '');
+      setErrors((p) => ({ ...p, numDoc: null, proveedorNombre: null, general: null }));
+    }
+  };
+
+  const handleAltaRapidaProveedor = async () => {
+    if (!apiMode || creatingProveedor) return;
+    const docErr = validateDocNumber(tipoDoc, numDoc);
+    if (docErr) {
+      setErrors((p) => ({ ...p, numDoc: docErr }));
+      return;
+    }
+    if (!proveedorNombre.trim() || proveedorNombre.trim().length < 2) {
+      setErrors((p) => ({ ...p, proveedorNombre: 'Ingresa la razón social del proveedor (mínimo 2 caracteres).' }));
+      return;
+    }
+    setCreatingProveedor(true);
+    setProveedorAviso('');
+    setErrors((p) => ({ ...p, general: null }));
+    try {
+      const creado = await tesoreriaService.createProveedor(
+        {
+          sucursal_id: sucursalId,
+          tipo_documento_codigo: tipoDoc,
+          numero_documento: numDoc.trim(),
+          razon_social: proveedorNombre.trim(),
+        },
+        { tiposDoc: tiposDocumento },
+      );
+      await onProveedoresMutated();
+      setProveedorId(creado.id);
+      setProveedorAviso(`Proveedor "${creado.razon_social}" registrado y vinculado.`);
+    } catch (err) {
+      setErrors((p) => ({ ...p, general: err?.message || 'No se pudo registrar el proveedor.' }));
+    } finally {
+      setCreatingProveedor(false);
+    }
+  };
+
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!can('tesoreria_cxp', 'CREAR') || (!isGlobalScope && String(sucursalId) !== String(effectiveSucursalId))) { setErrors({ general: 'Sin permiso para crear cuentas en esta sucursal.' }); return; }
+    if (submitting) return;
+    if (!can('tesoreria', 'CREAR_CXP') || (!isGlobalScope && String(sucursalId) !== String(effectiveSucursalId))) { setErrors({ general: 'Sin permiso para crear cuentas en esta sucursal.' }); return; }
     const newErrors = {};
 
     // Validate doc
@@ -119,6 +201,7 @@ const NuevaCxPModal = ({ isOpen, onClose, onSuccess, branchId = 'TODAS' }) => {
       fecha: fechaEmision,
       monto: adelanto,
       metodo_pago: metodoNombre,
+      metodo_pago_id: selectedMetodoObj?.id || null,
       destino_fondos: esCajaActiva ? 'CAJA_ACTIVA' : 'CUENTA_FINANCIERA',
       cuenta_financiera_id: esCajaActiva ? null : effectiveCuentaAdelantoId,
       referencia: referenciaAbono.trim() || 'Pago adelantado inicial',
@@ -127,6 +210,7 @@ const NuevaCxPModal = ({ isOpen, onClose, onSuccess, branchId = 'TODAS' }) => {
 
     const cuentaData = {
       tipo: 'POR_PAGAR',
+      proveedor_id: proveedorId || null,
       cliente_proveedor_nombre: proveedorNombre.trim(),
       tipo_documento: tipoDoc,
       documento_identidad: numDoc.trim(),
@@ -141,17 +225,23 @@ const NuevaCxPModal = ({ isOpen, onClose, onSuccess, branchId = 'TODAS' }) => {
       sucursal_id: String(sucursalId),
       adelanto_destino_fondos: adelanto > 0 ? (esCajaActiva ? 'CAJA_ACTIVA' : 'CUENTA_FINANCIERA') : null,
       adelanto_cuenta_financiera_id: adelanto > 0 && !esCajaActiva ? effectiveCuentaAdelantoId : null,
+      adelanto_metodo_pago_id: adelanto > 0 ? (selectedMetodoObj?.id || null) : null,
       estado,
       abonos
     };
 
     // 1. Guardar en FinanzasContext
-    let created;
-    try { created = addCuenta(cuentaData); } catch (error) { setErrors({ general: error.message }); return; }
-
-    // Calendario deriva el vencimiento directamente de FinanzasContext.
-    if (onSuccess) onSuccess(created);
-    onClose();
+    setSubmitting(true);
+    setErrors({});
+    try {
+      const created = await addCuenta(cuentaData);
+      if (onSuccess) onSuccess(created);
+      onClose();
+    } catch (error) {
+      setErrors({ general: error?.message || 'No se pudo registrar la cuenta por pagar.' });
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -178,6 +268,40 @@ const NuevaCxPModal = ({ isOpen, onClose, onSuccess, branchId = 'TODAS' }) => {
           </div>
 
           {/* Datos del Proveedor */}
+          {apiMode && (
+            <div className={`p-3 rounded-xl border ${ds.cardFlat} flex flex-col gap-2`}>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label className={`text-xs font-semibold uppercase tracking-wider ${ds.muted}`}>
+                  Proveedor registrado (opcional)
+                </label>
+                <Btn
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={creatingProveedor || !numDoc.trim() || !proveedorNombre.trim()}
+                  onClick={handleAltaRapidaProveedor}
+                >
+                  {creatingProveedor ? 'Guardando…' : '+ Alta rápida de proveedor'}
+                </Btn>
+              </div>
+              <select
+                value={proveedorId}
+                onChange={(e) => handleSelectProveedor(e.target.value)}
+                className={selectCls(ds)}
+              >
+                <option value="">Ingreso manual o seleccionar proveedor…</option>
+                {proveedores.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.razon_social} ({p.tipo_documento_codigo} {p.numero_documento})
+                  </option>
+                ))}
+              </select>
+              {proveedorAviso && (
+                <p className="text-xs text-emerald-500 font-semibold">{proveedorAviso}</p>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="flex flex-col gap-1">
               <label className={`text-xs font-semibold uppercase tracking-wider ${ds.muted}`}>Tipo Doc.</label>
@@ -186,13 +310,16 @@ const NuevaCxPModal = ({ isOpen, onClose, onSuccess, branchId = 'TODAS' }) => {
                 onChange={(e) => {
                   setTipoDoc(e.target.value);
                   setNumDoc('');
+                  setProveedorId('');
                   setErrors(p => ({ ...p, numDoc: null }));
                 }}
                 className={selectCls(ds)}
               >
-                <option value="RUC">RUC (11 dígitos)</option>
-                <option value="DNI">DNI (8 dígitos)</option>
-                <option value="CE">Carnet Extranjería (9 dígitos)</option>
+                {tiposDocumento.map((d) => (
+                  <option key={d.codigo} value={d.codigo}>
+                    {d.nombre || d.codigo}
+                  </option>
+                ))}
               </select>
             </div>
             <div className="sm:col-span-2">
@@ -399,11 +526,11 @@ const NuevaCxPModal = ({ isOpen, onClose, onSuccess, branchId = 'TODAS' }) => {
           </div>
 
           <div className="flex gap-3 pt-3 border-t border-gray-200 dark:border-gray-700">
-            <Btn type="button" variant="secondary" fullWidth onClick={onClose}>
+            <Btn type="button" variant="secondary" fullWidth disabled={submitting} onClick={onClose}>
               Cancelar
             </Btn>
-            <Btn type="submit" fullWidth>
-              Guardar Cuenta por Pagar
+            <Btn type="submit" fullWidth disabled={submitting}>
+              {submitting ? 'Guardando…' : 'Guardar Cuenta por Pagar'}
             </Btn>
           </div>
         </Card>

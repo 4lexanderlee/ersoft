@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { useDS } from '../../hooks/useDS';
 import { useFinanzas } from '../../context/FinanzasContext';
 import { usePermission } from '../../hooks/usePermission';
@@ -6,7 +6,8 @@ import Card from '../ui/Card';
 import Btn from '../ui/Btn';
 import Input from '../ui/Input';
 import { TIPOS_CUENTA } from '../../utils/treasuryLedger';
-import { loadSucursales, selectCls, TIPO_CUENTA_LABEL, formatMoneda } from './rendicionesUtils';
+import { useRendicionesSucursales } from '../../hooks/useTesoreriaQueries';
+import { selectCls, TIPO_CUENTA_LABEL, formatMoneda } from './rendicionesUtils';
 
 /**
  * Crea una cuenta financiera o, si recibe `cuenta`, edita sus datos y la activa/desactiva.
@@ -14,9 +15,10 @@ import { loadSucursales, selectCls, TIPO_CUENTA_LABEL, formatMoneda } from './re
  */
 const NuevaCuentaFinancieraModal = ({ cuenta = null, onClose, onSuccess }) => {
   const ds = useDS();
-  const { isGlobalScope, effectiveSucursalId } = usePermission();
+  const { can, isGlobalScope, effectiveSucursalId } = usePermission();
   const { crearCuentaFinanciera, actualizarCuentaFinanciera } = useFinanzas();
-  const sucursales = useMemo(() => loadSucursales(), []);
+  const { sucursales } = useRendicionesSucursales();
+  const canCorporativa = can('tesoreria', 'GESTIONAR_CUENTAS_CORPORATIVAS');
   const editando = Boolean(cuenta);
 
   const [form, setForm] = useState(() => ({
@@ -32,28 +34,34 @@ const NuevaCuentaFinancieraModal = ({ cuenta = null, onClose, onSuccess }) => {
     activa: cuenta?.activa ?? true,
   }));
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   const set = (key, value) => { setForm((prev) => ({ ...prev, [key]: value })); setError(''); };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
+    setError('');
     try {
       if (editando) {
-        const actualizada = actualizarCuentaFinanciera(cuenta.id, {
-          nombre: form.nombre, entidad: form.entidad, numero_referencia: form.numero_referencia,
+        const actualizada = await actualizarCuentaFinanciera(cuenta.id, {
+          nombre: form.nombre, tipo_cuenta: form.tipo_cuenta, entidad: form.entidad, numero_referencia: form.numero_referencia,
           permite_sobregiro: form.permite_sobregiro, activa: form.activa,
         });
-        onSuccess?.(`Cuenta "${actualizada.nombre}" actualizada.`);
+        onSuccess?.(`Cuenta "${actualizada?.nombre || form.nombre}" actualizada.`);
       } else {
-        const creada = crearCuentaFinanciera({
+        const creada = await crearCuentaFinanciera({
           ...form,
           saldo_inicial: form.saldo_inicial === '' ? 0 : Number(form.saldo_inicial),
         });
-        onSuccess?.(`Cuenta "${creada.nombre}" creada${creada.saldo_inicial > 0 ? ` con apertura de ${formatMoneda(creada.saldo_inicial, creada.moneda)}` : ''}.`);
+        onSuccess?.(`Cuenta "${creada?.nombre || form.nombre}" creada${(creada?.saldo_inicial || 0) > 0 ? ` con apertura de ${formatMoneda(creada.saldo_inicial, creada.moneda)}` : ''}.`);
       }
       onClose();
     } catch (err) {
-      setError(err.message);
+      setError(err?.message || 'No se pudo guardar la cuenta financiera.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -97,7 +105,7 @@ const NuevaCuentaFinancieraModal = ({ cuenta = null, onClose, onSuccess }) => {
 
           {!editando && (
             <>
-              {isGlobalScope && (
+              {isGlobalScope && canCorporativa && (
                 <label className={`flex items-center gap-2 text-sm cursor-pointer ${ds.text}`}>
                   <input type="checkbox" checked={form.es_corporativa} onChange={(e) => set('es_corporativa', e.target.checked)} />
                   Cuenta corporativa (todas las sucursales)
@@ -128,8 +136,8 @@ const NuevaCuentaFinancieraModal = ({ cuenta = null, onClose, onSuccess }) => {
           </div>
 
           <div className="flex gap-3">
-            <Btn type="button" variant="secondary" fullWidth onClick={onClose}>Cancelar</Btn>
-            <Btn type="submit" fullWidth>{editando ? 'Guardar cambios' : 'Crear cuenta'}</Btn>
+            <Btn type="button" variant="secondary" fullWidth disabled={submitting} onClick={onClose}>Cancelar</Btn>
+            <Btn type="submit" fullWidth disabled={submitting}>{submitting ? 'Guardando…' : (editando ? 'Guardar cambios' : 'Crear cuenta')}</Btn>
           </div>
         </Card>
       </form>
